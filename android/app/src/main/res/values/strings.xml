@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Beats forge</string>
+    <string name="title_activity_main">Beats forge</string>
+    <string name="package_name">app.beatsforge.daw</string>
+    <string name="custom_url_scheme">app.beatsforge.daw</string>
+</resources>

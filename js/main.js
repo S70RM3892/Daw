@@ -621,6 +621,6 @@ app.ensureSoundFont();
 if (!tutorialSeen()) setTimeout(() => startTutorial(app), 300);
 window.__daw = app; // handy for debugging and the e2e test
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
+if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.Capacitor) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }

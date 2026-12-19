@@ -1,0 +1,9 @@
+{
+  "appId": "app.beatsforge.daw",
+  "appName": "Beats forge",
+  "webDir": "www",
+  "backgroundColor": "#14161a",
+  "android": {
+    "backgroundColor": "#14161a"
+  }
+}
