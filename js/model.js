@@ -18,24 +18,32 @@ export const DRUMS = [
   { pitch: 36, name: 'Kick' },
 ];
 
+export const TRACK_TYPES = ['synth', 'gm', 'drums', 'audio'];
+
+/** True if any track needs the sampled (SoundFont) instruments. */
+export function usesSoundFont(p) {
+  return p.tracks.some((t) => t.type === 'gm' || (t.type === 'drums' && t.kit !== 'synth'));
+}
+
 export const WAVES = ['sine', 'triangle', 'sawtooth', 'square'];
 
 export const SYNTH_PRESETS = {
-  Lead: { osc1: 'sawtooth', osc2: 'square', osc2Oct: 0, detune: 8, mix: 0.4, cutoff: 2400, res: 3, envAmt: 2, a: 0.005, d: 0.2, s: 0.6, r: 0.15 },
-  Pad: { osc1: 'sawtooth', osc2: 'sawtooth', osc2Oct: 0, detune: 14, mix: 0.5, cutoff: 1400, res: 1, envAmt: 1, a: 0.35, d: 0.6, s: 0.8, r: 0.9 },
-  Bass: { osc1: 'sawtooth', osc2: 'square', osc2Oct: -1, detune: 0, mix: 0.5, cutoff: 500, res: 5, envAmt: 2.5, a: 0.003, d: 0.18, s: 0.5, r: 0.08 },
-  Pluck: { osc1: 'square', osc2: 'sawtooth', osc2Oct: 0, detune: 6, mix: 0.5, cutoff: 900, res: 2, envAmt: 3.5, a: 0.002, d: 0.15, s: 0, r: 0.12 },
-  Keys: { osc1: 'triangle', osc2: 'sine', osc2Oct: 1, detune: 0, mix: 0.3, cutoff: 3000, res: 0.7, envAmt: 1, a: 0.004, d: 0.5, s: 0.3, r: 0.25 },
-  Organ: { osc1: 'sine', osc2: 'sine', osc2Oct: 1, detune: 0, mix: 0.4, cutoff: 6000, res: 0.5, envAmt: 0, a: 0.01, d: 0.1, s: 1, r: 0.06 },
+  Lead: { osc1: 'sawtooth', osc2: 'square', osc2Oct: 0, detune: 8, mix: 0.4, cutoff: 2400, res: 3, envAmt: 2, a: 0.005, d: 0.2, s: 0.6, r: 0.15, unison: 1, spread: 20 },
+  Pad: { osc1: 'sawtooth', osc2: 'sawtooth', osc2Oct: 0, detune: 14, mix: 0.5, cutoff: 1400, res: 1, envAmt: 1, a: 0.35, d: 0.6, s: 0.8, r: 0.9, unison: 1, spread: 20 },
+  Bass: { osc1: 'sawtooth', osc2: 'square', osc2Oct: -1, detune: 0, mix: 0.5, cutoff: 500, res: 5, envAmt: 2.5, a: 0.003, d: 0.18, s: 0.5, r: 0.08, unison: 1, spread: 20 },
+  Pluck: { osc1: 'square', osc2: 'sawtooth', osc2Oct: 0, detune: 6, mix: 0.5, cutoff: 900, res: 2, envAmt: 3.5, a: 0.002, d: 0.15, s: 0, r: 0.12, unison: 1, spread: 20 },
+  Keys: { osc1: 'triangle', osc2: 'sine', osc2Oct: 1, detune: 0, mix: 0.3, cutoff: 3000, res: 0.7, envAmt: 1, a: 0.004, d: 0.5, s: 0.3, r: 0.25, unison: 1, spread: 20 },
+  Super: { osc1: 'sawtooth', osc2: 'sawtooth', osc2Oct: -1, detune: 0, mix: 0.25, cutoff: 5200, res: 0.8, envAmt: 0.6, a: 0.01, d: 0.4, s: 0.85, r: 0.35, unison: 7, spread: 28 },
+  Organ: { osc1: 'sine', osc2: 'sine', osc2Oct: 1, detune: 0, mix: 0.4, cutoff: 6000, res: 0.5, envAmt: 0, a: 0.01, d: 0.1, s: 1, r: 0.06, unison: 1, spread: 20 },
 };
 
 export const TRACK_COLORS = ['#5b9cff', '#ff7a59', '#49d39a', '#f5c451', '#c77dff', '#ff6fa3', '#4fd1e0', '#a3d95b'];
 
 export function newTrack(type, index = 0, name) {
-  const defaults = { synth: 'Synth', drums: 'Drums', audio: 'Audio' };
+  const defaults = { synth: 'Synth', gm: 'Instrument', drums: 'Drums', audio: 'Audio' };
   return {
     id: uid(),
-    type, // 'synth' | 'drums' | 'audio'
+    type, // 'synth' | 'gm' (sampled General MIDI instrument) | 'drums' | 'audio'
     name: name || `${defaults[type]} ${index + 1}`,
     color: TRACK_COLORS[index % TRACK_COLORS.length],
     volume: 0.8,
@@ -43,7 +51,9 @@ export function newTrack(type, index = 0, name) {
     mute: false,
     solo: false,
     synth: { ...SYNTH_PRESETS.Lead },
-    fx: { eq: { low: 0, mid: 0, high: 0 }, delay: { mix: 0, time: 0.75, feedback: 0.35 }, reverb: 0 },
+    gm: { program: 0 }, // GM program number, used by 'gm' tracks
+    kit: 'synth', // drums: 'synth' or a GM drum-kit program number (0 = Standard)
+    fx: { eq: { low: 0, mid: 0, high: 0 }, delay: { mix: 0, time: 0.75, feedback: 0.35 }, reverb: 0, chorus: 0, drive: 0 },
     clips: [],
   };
 }
@@ -124,13 +134,17 @@ export function normalizeProject(raw) {
   p.bpm = Math.min(300, Math.max(20, Number(p.bpm) || 120));
   p.loop = { ...newProject().loop, ...(raw.loop || {}) };
   p.tracks = raw.tracks.map((t, i) => {
-    const base = newTrack(['synth', 'drums', 'audio'].includes(t.type) ? t.type : 'synth', i);
+    const base = newTrack(TRACK_TYPES.includes(t.type) ? t.type : 'synth', i);
     const tr = { ...base, ...t, type: base.type };
     tr.synth = { ...base.synth, ...(t.synth || {}) };
+    tr.gm = { program: Math.min(127, Math.max(0, Number(t.gm?.program) || 0)) };
+    tr.kit = typeof t.kit === 'number' ? t.kit : 'synth';
     tr.fx = {
       eq: { ...base.fx.eq, ...(t.fx?.eq || {}) },
       delay: { ...base.fx.delay, ...(t.fx?.delay || {}) },
       reverb: Number(t.fx?.reverb) || 0,
+      chorus: Number(t.fx?.chorus) || 0,
+      drive: Number(t.fx?.drive) || 0,
     };
     tr.clips = (t.clips || []).map((c) => ({ ...newClip(0, 4), ...c, notes: (c.notes || []).map((n) => ({ ...newNote(60, 0, 1), ...n })) }));
     return tr;

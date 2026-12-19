@@ -4,6 +4,9 @@
 import { Graph } from './graph.js';
 import { eventsInWindow, audioClipsAt, projectEnd } from '../model.js';
 import { encodeWav } from './wav.js';
+import { SoundFont } from './sf2.js';
+
+const SOUNDFONT_URL = 'assets/GeneralUser-GS.sf2';
 
 const TICK_MS = 25;
 const LOOKAHEAD = 0.12;
@@ -24,6 +27,21 @@ export class Engine {
     this.live = new Map();
     this.segments = [];
     this.onState = () => {};
+    this.sf = null;
+    this.sfLoading = null;
+  }
+
+  /** Fetch and parse the GM sample bank (about 30 MB) the first time it is needed. */
+  loadSoundFont() {
+    this.sfLoading ||= fetch(SOUNDFONT_URL)
+      .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.arrayBuffer(); })
+      .then((ab) => {
+        this.sf = new SoundFont(ab);
+        if (this.graph) this.graph.sf = this.sf;
+        return this.sf;
+      })
+      .catch((err) => { this.sfLoading = null; throw err; });
+    return this.sfLoading;
   }
 
   get project() {
@@ -35,6 +53,7 @@ export class Engine {
     if (!this.ctx) {
       this.ctx = new AudioContext({ latencyHint: 'interactive' });
       this.graph = new Graph(this.ctx, { live: true });
+      this.graph.sf = this.sf;
       this.graph.sync(this.project);
     }
     if (this.ctx.state === 'suspended') this.ctx.resume();
@@ -238,13 +257,14 @@ export class Engine {
  * makes long projects take many minutes. Browsers without OfflineAudioContext.suspend()
  * fall back to scheduling everything (slower, same result).
  */
-export async function renderProject(project, buffers, sampleRate = RENDER_RATE) {
+export async function renderProject(project, buffers, sf = null, sampleRate = RENDER_RATE) {
   const end = projectEnd(project);
   if (end <= 0) throw new Error('empty');
   const spb = 60 / project.bpm;
   const total = end * spb + 2.5;
   const ctx = new OfflineAudioContext(2, Math.ceil(total * sampleRate), sampleRate);
   const graph = new Graph(ctx);
+  graph.sf = sf;
   graph.sync(project);
 
   let cursor = 0;

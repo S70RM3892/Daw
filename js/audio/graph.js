@@ -4,18 +4,51 @@ import { faderGain, isAudible } from '../model.js';
 import { synthNoteOn } from './synth.js';
 import { drumHit, makeNoiseBuffer } from './drums.js';
 
-function makeImpulse(ctx, seconds = 2.4) {
-  const len = Math.floor(ctx.sampleRate * seconds);
-  const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+/**
+ * Synthetic room impulse response: a short pre-delay, a few early reflections, then a noise tail
+ * that gets darker as it decays (high frequencies die first, as in a real room). The two channels
+ * use independent noise, which makes the reverb wide.
+ */
+function makeImpulse(ctx, seconds = 2.8) {
+  const sr = ctx.sampleRate;
+  const len = Math.floor(sr * seconds);
+  const pre = Math.floor(sr * 0.012);
+  const buf = ctx.createBuffer(2, len, sr);
   let seed = 987654321;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0x80000000 - 1; };
+  let energy = 0;
   for (let ch = 0; ch < 2; ch++) {
     const d = buf.getChannelData(ch);
-    for (let i = 0; i < len; i++) {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      d[i] = ((seed / 0x80000000) - 1) * Math.exp((-5 * i) / len);
+    let lp = 0;
+    for (let i = pre; i < len; i++) {
+      const x = (i - pre) / (len - pre);
+      const a = 0.12 + 0.88 * Math.exp(-6 * x); // one-pole lowpass that closes over time
+      lp += a * (rnd() - lp);
+      d[i] = lp * Math.exp(-5.5 * x) * Math.min(1, (i - pre) / (sr * 0.004));
     }
+    for (let k = 0; k < 7; k++) { // early reflections
+      const at = pre + Math.floor(sr * (0.006 + 0.07 * Math.abs(rnd())));
+      d[at] += (k % 2 ? -1 : 1) * 0.9 * (1 - k / 9);
+    }
+    for (let i = 0; i < len; i++) energy += d[i] * d[i];
   }
+  // Fixed overall energy, so the send level means the same at every sample rate.
+  const scale = Math.sqrt((2 * sr * 0.08) / energy);
+  for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < len; i++) d[i] *= scale; }
   return buf;
+}
+
+const driveCurves = new Map();
+/** Soft-clip curve for the Drive effect (tanh, normalised so full scale stays full scale). */
+function driveCurve(amount) {
+  const key = Math.round(amount * 50);
+  if (!driveCurves.has(key)) {
+    const k = 1 + (key / 50) * 9;
+    const c = new Float32Array(1025);
+    for (let i = 0; i < c.length; i++) c[i] = Math.tanh(k * (i / 512 - 1)) / Math.tanh(k);
+    driveCurves.set(key, c);
+  }
+  return driveCurves.get(key);
 }
 
 export class Graph {
@@ -23,6 +56,7 @@ export class Graph {
     this.ctx = ctx;
     this.live = live;
     this.project = null;
+    this.sf = null; // SoundFont, set once it has loaded
     this.tracks = new Map();
 
     this.master = ctx.createGain();
@@ -56,6 +90,10 @@ export class Graph {
     const ctx = this.ctx;
     const t = {
       input: ctx.createGain(),
+      drive: ctx.createWaveShaper(),
+      driveAmt: 0,
+      chorusWet: ctx.createGain(),
+      lfos: [],
       eqLow: ctx.createBiquadFilter(),
       eqMid: ctx.createBiquadFilter(),
       eqHigh: ctx.createBiquadFilter(),
@@ -76,7 +114,25 @@ export class Graph {
     t.delayWet.gain.value = 0;
     t.send.gain.value = 0;
 
-    t.input.connect(t.eqLow).connect(t.eqMid).connect(t.eqHigh);
+    t.drive.oversample = '2x'; // curve stays null (= bypass) until Drive is turned up
+    t.chorusWet.gain.value = 0;
+    t.input.connect(t.drive).connect(t.eqLow).connect(t.eqMid).connect(t.eqHigh);
+    // Stereo chorus: two slowly wobbling short delays, one per side.
+    [[0.013, 0.61, -0.8], [0.019, 0.83, 0.8]].forEach(([base, rate, side]) => {
+      const d = ctx.createDelay(0.05);
+      d.delayTime.value = base;
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = rate;
+      const depth = ctx.createGain();
+      depth.gain.value = 0.0032;
+      lfo.connect(depth).connect(d.delayTime);
+      lfo.start();
+      const p = ctx.createStereoPanner();
+      p.pan.value = side;
+      t.eqHigh.connect(d).connect(p).connect(t.chorusWet);
+      t.lfos.push(lfo);
+    });
+    t.chorusWet.connect(t.fader);
     t.eqHigh.connect(t.fader);
     t.eqHigh.connect(t.delay);
     t.delay.connect(t.feedback).connect(t.delay);
@@ -113,12 +169,20 @@ export class Graph {
       this.set(t.feedback.gain, Math.min(0.9, tr.fx.delay.feedback));
       this.set(t.delayWet.gain, tr.fx.delay.mix);
       this.set(t.send.gain, tr.fx.reverb * 0.9);
+      this.set(t.chorusWet.gain, (tr.fx.chorus || 0) * 0.75);
+      const drive = tr.fx.drive || 0;
+      if (drive !== t.driveAmt) {
+        t.driveAmt = drive;
+        t.drive.curve = drive > 0.005 ? driveCurve(drive) : null;
+      }
     }
     for (const [id, t] of this.tracks) {
       if (alive.has(id)) continue;
       t.pan.disconnect();
       t.delayWet.disconnect();
       t.feedback.disconnect();
+      t.chorusWet.disconnect();
+      for (const lfo of t.lfos) lfo.stop();
       this.tracks.delete(id);
     }
   }
@@ -128,7 +192,15 @@ export class Graph {
     const tr = this.project?.tracks.find((x) => x.id === trackId);
     const t = this.tracks.get(trackId);
     if (!tr || !t) return null;
-    if (tr.type === 'drums') return drumHit(this.ctx, t.input, this.noise, pitch, vel, time);
+    if (tr.type === 'drums') {
+      if (tr.kit === 'synth') return drumHit(this.ctx, t.input, this.noise, pitch, vel, time);
+      return this.sf ? this.sf.noteOn(this.ctx, t.input, 128, tr.kit, pitch, vel, time) : null; // percussion rings out
+    }
+    if (tr.type === 'gm') {
+      const v = this.sf ? this.sf.noteOn(this.ctx, t.input, 0, tr.gm.program, pitch, vel, time) : null;
+      if (v && dur != null) v.release(time + dur);
+      return v;
+    }
     if (tr.type !== 'synth') return null;
     const voice = synthNoteOn(this.ctx, t.input, tr.synth, pitch, vel, time);
     if (dur != null) voice.release(time + dur);

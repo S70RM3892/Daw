@@ -1,5 +1,6 @@
 import { h } from './dom.js';
 import { SYNTH_PRESETS, WAVES } from '../model.js';
+import { GM_FAMILIES } from '../audio/sf2.js';
 
 const pct = (v) => `${Math.round(v * 100)}%`;
 const sec = (v) => (v < 1 ? `${Math.round(v * 1000)} ms` : `${v.toFixed(2)} s`);
@@ -39,7 +40,7 @@ export function renderDevice(app) {
   const waves = WAVES.map((w) => [w, w]);
   const logHz = { toPos: Math.log2, toVal: (v) => Math.round(2 ** v) };
 
-  const parts = [h('div', { class: 'dev-title' }, h('span', { class: 'swatch', style: `background:${tr.color}` }), tr.name)];
+  const parts = [];
 
   if (tr.type === 'synth') {
     const s = tr.synth;
@@ -55,7 +56,9 @@ export function renderDevice(app) {
         choice(t('osc2'), s, 'osc2', waves),
         choice(t('octave'), s, 'osc2Oct', [[-2, '-2'], [-1, '-1'], [0, '0'], [1, '+1'], [2, '+2']], true),
         slider(t('detune'), s, 'detune', 0, 50, 1, (v) => `${v} ct`),
-        slider(t('oscMix'), s, 'mix', 0, 1, 0.01, pct)),
+        slider(t('oscMix'), s, 'mix', 0, 1, 0.01, pct),
+        slider(t('unison'), s, 'unison', 1, 7, 1, (v) => `×${v}`),
+        slider(t('spread'), s, 'spread', 0, 60, 1, (v) => `${v} ct`)),
       section(t('filter'),
         slider(t('cutoff'), s, 'cutoff', Math.log2(60), Math.log2(16000), 0.01, (v) => `${Math.round(v)} Hz`, logHz),
         slider(t('resonance'), s, 'res', 0.1, 18, 0.1, (v) => v.toFixed(1)),
@@ -65,8 +68,26 @@ export function renderDevice(app) {
         slider(t('decay'), s, 'd', 0.01, 2, 0.01, sec),
         slider(t('sustain'), s, 's', 0, 1, 0.01, pct),
         slider(t('release'), s, 'r', 0.01, 3, 0.01, sec)));
+  } else if (tr.type === 'gm') {
+    // 128 General MIDI programs, grouped by family. Names come from the sound bank once it is loaded.
+    const names = engine.sf?.programNames();
+    const prog = h('select', {
+      class: 'big', 'aria-label': t('instrument'), value: String(tr.gm.program),
+      onchange: () => { tr.gm.program = +prog.value; store.commit(); engine.preview(tr.id, 60); },
+    }, GM_FAMILIES.map((fam, f) => h('optgroup', { label: fam },
+      Array.from({ length: 8 }, (_, i) => h('option', { value: String(f * 8 + i) }, `${f * 8 + i + 1}. ${names ? names[f * 8 + i] : '…'}`)))));
+    parts.push(section(t('instrument'), prog, !engine.sf && h('p', { class: 'dim info' }, t('sfLoading'))));
+  } else if (tr.type === 'drums') {
+    const kits = engine.sf ? [...engine.sf.presets.values()].filter((p) => p.bank === 128).sort((a, b) => a.program - b.program) : [];
+    if (typeof tr.kit === 'number' && !kits.some((k) => k.program === tr.kit)) kits.push({ program: tr.kit, name: `Kit ${tr.kit}` });
+    const kit = h('select', {
+      class: 'big', 'aria-label': t('drumKit'), value: String(tr.kit),
+      onchange: () => { tr.kit = kit.value === 'synth' ? 'synth' : +kit.value; store.commit(); },
+    }, h('option', { value: 'synth' }, t('kitSynth')), kits.map((k) => h('option', { value: String(k.program) }, k.name)),
+      !engine.sf && tr.kit === 'synth' && h('option', { value: '0' }, 'Standard'));
+    parts.push(section(t('drumKit'), kit, h('p', { class: 'dim info' }, t('drumsInfo'))));
   } else {
-    parts.push(h('p', { class: 'dim info' }, t(tr.type === 'drums' ? 'drumsInfo' : 'audioInfo')));
+    parts.push(section(tr.name, h('p', { class: 'dim info' }, t('audioInfo'))));
   }
 
   parts.push(
@@ -78,9 +99,14 @@ export function renderDevice(app) {
       slider(t('mix'), tr.fx.delay, 'mix', 0, 1, 0.01, pct),
       choice(t('time'), tr.fx.delay, 'time', DELAY_TIMES, true),
       slider(t('feedback'), tr.fx.delay, 'feedback', 0, 0.9, 0.01, pct)),
-    section(t('reverb'), slider(t('send'), tr.fx, 'reverb', 0, 1, 0.01, pct)));
+    section(t('space'),
+      slider(t('reverb'), tr.fx, 'reverb', 0, 1, 0.01, pct),
+      slider(t('chorus'), tr.fx, 'chorus', 0, 1, 0.01, pct),
+      slider(t('drive'), tr.fx, 'drive', 0, 1, 0.02, pct)));
 
   const top = root.scrollTop;
-  root.replaceChildren(...parts);
+  root.replaceChildren(
+    h('div', { class: 'dev-title' }, h('span', { class: 'swatch', style: `background:${tr.color}` }), tr.name),
+    h('div', { class: 'dev-grid' }, parts));
   root.scrollTop = top;
 }

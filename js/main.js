@@ -1,15 +1,19 @@
 import { Store } from './store.js';
 import { Engine, renderProject, audioBufferToWav } from './audio/engine.js';
-import { storage, bytesToBase64, base64ToBytes, download } from './storage.js';
-import { newProject, newTrack, newClip, normalizeProject, projectEnd, DRUMS } from './model.js';
+import { storage, bytesToBase64, base64ToBytes } from './storage.js';
+import { saveBlob } from './native.js';
+import { newProject, newTrack, newClip, normalizeProject, projectEnd, usesSoundFont, DRUMS } from './model.js';
 import { demoProject } from './demo.js';
 import { makeT, detectLang } from './i18n.js';
 import { uid, clamp, snapTo, formatPosition } from './util.js';
 import { h } from './ui/dom.js';
-import { renderTopbar } from './ui/topbar.js';
+import { renderTopbar, renderMenu } from './ui/topbar.js';
 import { renderArrange, HEAD_W } from './ui/arrange.js';
 import { renderPianoRoll } from './ui/pianoroll.js';
 import { renderDevice } from './ui/device.js';
+import { renderMixer } from './ui/mixer.js';
+import { renderKeys } from './ui/keys.js';
+import { startTutorial, tutorialSeen } from './ui/tutorial.js';
 
 function loadInitial() {
   try {
@@ -21,7 +25,14 @@ function loadInitial() {
   return demoProject();
 }
 
-const store = new Store(loadInitial(), { lang: detectLang() });
+const store = new Store(loadInitial(), {
+  lang: detectLang(),
+  tool: 'draw', // draw | select | erase
+  tab: 'editor', // editor | device | mixer | keys
+  big: false, // bottom panel enlarged
+  touch: matchMedia('(pointer: coarse)').matches, // larger rows and handles
+  octave: 0,
+});
 const engine = new Engine(store);
 const $ = (id) => document.getElementById(id);
 
@@ -29,19 +40,93 @@ const app = {
   store,
   engine,
   t: makeT(() => store.ui.lang),
-  el: { top: $('top'), arr: $('arr'), device: $('device'), editor: $('editor'), meters: new Map() },
+  el: {
+    top: $('top'), arr: $('arr'), arrFloat: $('arr-float'), tabs: $('tabs'), menu: $('menu'),
+    editor: $('editor'), device: $('device'), mixer: $('mixer'), keys: $('keys'),
+    meters: new Map(), // track id (null = master) -> meter elements
+  },
   rec: null,
   midiOn: false,
+  lastPointer: 'mouse', // pointerType of the most recent press: mouse | touch | pen
 
   render() {
     if (app._raf) return;
     app._raf = requestAnimationFrame(() => {
       app._raf = 0;
+      const ui = store.ui;
+      app.el.meters.clear();
+      document.body.classList.toggle('touch', ui.touch);
+      $('main').classList.toggle('big', ui.big);
       renderTopbar(app);
       renderArrange(app);
-      renderDevice(app);
-      renderPianoRoll(app);
+      renderTabs();
+      // Only the visible panel is rebuilt.
+      for (const id of PANELS) app.el[id].hidden = ui.tab !== id;
+      ({ editor: renderPianoRoll, device: renderDevice, mixer: renderMixer, keys: renderKeys })[ui.tab](app);
     });
+  },
+
+  addMeter(id, el) {
+    const list = app.el.meters.get(id);
+    if (list) list.push(el);
+    else app.el.meters.set(id, [el]);
+  },
+
+  setTool(tool) {
+    store.ui.tool = tool;
+    store.uiChanged();
+  },
+
+  setTab(tab) {
+    store.ui.tab = tab;
+    store.uiChanged();
+  },
+
+  showMenu() {
+    renderMenu(app);
+    app.el.menu.showModal();
+  },
+
+  startTutorial() {
+    startTutorial(app);
+  },
+
+  /** Two-finger pinch on `el` calls onZoom(factor) in small steps. */
+  pinchZoom(el, onZoom) {
+    let base = 0;
+    const dist = (e) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    const move = (e) => {
+      if (e.touches.length !== 2 || !base) return;
+      e.preventDefault();
+      const f = dist(e) / base;
+      if (f > 1.08 || f < 0.92) { onZoom(f); base = dist(e); }
+    };
+    el.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 2) return;
+      base = dist(e);
+      // Touch events keep going to the element first touched, even after a re-render has detached it
+      // from the page (so they no longer bubble up to `el`). Listen on those elements directly.
+      for (const t of e.touches) {
+        if (t.target._pinch) continue;
+        t.target._pinch = true;
+        t.target.addEventListener('touchmove', move, { passive: false });
+      }
+    }, { passive: true });
+    el.addEventListener('touchend', () => { base = 0; });
+  },
+
+  /** Load the sampled instruments when the project needs them. */
+  async ensureSoundFont() {
+    if (engine.sf || engine.sfLoading || !usesSoundFont(store.project)) return;
+    app.toast(app.t('sfLoading'), 60000);
+    try {
+      await engine.loadSoundFont();
+      app.toast(app.t('sfLoaded'));
+    } catch (err) {
+      console.error(err);
+      app.toast(`${app.t('sfFailed')}: ${err.message}`, 6000);
+    }
+    app.render();
   },
 
   toast(msg, ms = 2600) {
@@ -60,10 +145,6 @@ const app = {
   zoom(f) {
     store.ui.ppb = clamp(store.ui.ppb * f, 5, 128);
     store.uiChanged();
-  },
-
-  focusEditor() {
-    $('editor').scrollIntoView({ block: 'nearest' });
   },
 
   setLang(lang) {
@@ -118,8 +199,13 @@ const app = {
       if (rec) audio[id] = { name: rec.name, type: rec.type, data: bytesToBase64(rec.data) };
     }
     const file = { format: 'daw-project', version: 1, project: store.project, audio };
-    download(new Blob([JSON.stringify(file)], { type: 'application/json' }), `${safeName(store.project.name)}.dawproj.json`);
-    app.toast(app.t('saved'));
+    try {
+      const where = await saveBlob(new Blob([JSON.stringify(file)], { type: 'application/json' }), `${safeName(store.project.name)}.dawproj.json`);
+      app.toast(app.t('savedTo') + where, 4000);
+    } catch (err) {
+      console.error(err);
+      app.toast(String(err.message || err), 5000);
+    }
   },
 
   openFile() {
@@ -149,9 +235,10 @@ const app = {
     if (projectEnd(store.project) <= 0) return app.toast(app.t('nothingToExport'));
     app.toast(app.t('rendering'), 60000);
     try {
-      const buffer = await renderProject(store.project, engine.buffers);
-      download(new Blob([audioBufferToWav(buffer)], { type: 'audio/wav' }), `${safeName(store.project.name)}.wav`);
-      app.toast(app.t('exported'));
+      const sf = usesSoundFont(store.project) ? await engine.loadSoundFont() : null;
+      const buffer = await renderProject(store.project, engine.buffers, sf);
+      const where = await saveBlob(new Blob([audioBufferToWav(buffer)], { type: 'audio/wav' }), `${safeName(store.project.name)}.wav`);
+      app.toast(app.t('savedTo') + where, 4000);
     } catch (err) {
       console.error(err);
       app.toast(String(err.message || err), 5000);
@@ -273,7 +360,40 @@ const app = {
       h('form', { method: 'dialog' }, h('button', { class: 'btn text accent' }, app.t('close'))));
     dlg.showModal();
   },
+
+  deleteSelection() { deleteSelection(); },
+  deleteClip() { deleteSelection(true); },
+  duplicateClip() { duplicateClip(); },
 };
+
+const PANELS = ['editor', 'device', 'mixer', 'keys'];
+const TAB_ICONS = { editor: '🎼', device: '🎛', mixer: '🎚', keys: '🎹' };
+const TAB_KEYS = { editor: 'tabEditor', device: 'tabDevice', mixer: 'tabMixer', keys: 'tabKeys' };
+
+function renderTabs() {
+  const ui = store.ui;
+  const tr = store.track(ui.selTrack);
+  const found = store.findClip(ui.selClip);
+  app.el.tabs.replaceChildren(...[
+    ...PANELS.map((id) => h('button', {
+      class: `tab ${ui.tab === id ? 'on' : ''}`, role: 'tab', 'aria-selected': String(ui.tab === id), data: { tab: id },
+      onclick: () => app.setTab(id),
+    }, h('span', { class: 'ico' }, TAB_ICONS[id]), app.t(TAB_KEYS[id]))),
+    h('div', { class: 'spacer' }),
+    // Actions for the selected clip live here so they never cover the timeline.
+    found && h('div', { class: 'clip-actions' },
+      h('span', { class: 'swatch', style: `background:${found.track.color}` }),
+      h('span', { class: 'nm' }, found.clip.name || found.track.name),
+      found.track.type !== 'audio' && ui.tab !== 'editor' && h('button', { class: 'btn text', onclick: () => app.setTab('editor') }, `✏️ ${app.t('edit')}`),
+      h('button', { class: 'btn text', onclick: () => app.duplicateClip() }, `⧉ ${app.t('duplicate')}`),
+      h('button', { class: 'btn text danger', onclick: () => app.deleteClip() }, `🗑 ${app.t('delete')}`)),
+    !found && tr && h('div', { class: 'tab-track' }, h('span', { class: 'swatch', style: `background:${tr.color}` }), tr.name),
+    h('button', {
+      class: 'btn', 'aria-label': app.t(ui.big ? 'collapse' : 'expand'), title: app.t(ui.big ? 'collapse' : 'expand'),
+      onclick: () => { ui.big = !ui.big; store.uiChanged(); },
+    }, ui.big ? '▼' : '▲'),
+  ].filter(Boolean));
+}
 
 const safeName = (s) => (s || 'project').replace(/[^\w\-. ぁ-んァ-ヶ一-龠]/g, '_');
 
@@ -319,6 +439,7 @@ store.on((kind) => {
   if (kind === 'commit') {
     if (!saveTimer) saveTimer = setTimeout(saveNow, 400);
     loadMissingBuffers();
+    app.ensureSoundFont();
   }
   app.render();
 });
@@ -330,6 +451,13 @@ $('audio-file').addEventListener('change', (e) => { app.importFiles([...e.target
 $('proj-file').addEventListener('change', (e) => { if (e.target.files[0]) app.openProjectFile(e.target.files[0]); e.target.value = ''; });
 window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer?.files.length) app.importFiles([...e.dataTransfer.files]); });
+
+// Remember what kind of pointer was last used; the editors treat finger, pen and mouse differently.
+window.addEventListener('pointerdown', (e) => {
+  app.lastPointer = e.pointerType || 'mouse';
+  if (e.pointerType === 'touch' && !store.ui.touch) { store.ui.touch = true; store.uiChanged(); }
+}, true);
+app.pinchZoom($('arr'), (f) => app.zoom(f));
 
 // Keep keyboard focus off buttons so Space always means play/stop.
 document.addEventListener('click', (e) => e.target.closest?.('button')?.blur());
@@ -343,19 +471,19 @@ $('arr').addEventListener('wheel', (e) => {
 // Computer keyboard as a piano: home row = white keys, row above = black keys.
 const NOTE_KEYS = { KeyA: 0, KeyW: 1, KeyS: 2, KeyE: 3, KeyD: 4, KeyF: 5, KeyT: 6, KeyG: 7, KeyY: 8, KeyH: 9, KeyU: 10, KeyJ: 11, KeyK: 12, KeyO: 13, KeyL: 14 };
 const DRUM_KEYS = { KeyA: 36, KeyS: 38, KeyD: 42, KeyF: 46, KeyG: 39, KeyH: 45, KeyJ: 50, KeyK: 49, KeyW: 37, KeyE: 56 };
-let octave = 0;
 const heldKeys = new Map();
 
-function deleteSelection() {
+function deleteSelection(clipOnly = false) {
   const ui = store.ui;
   const found = store.findClip(ui.selClip);
   if (!found) return;
-  if (ui.selNotes.size) {
+  if (ui.selNotes.size && !clipOnly) {
     found.clip.notes = found.clip.notes.filter((n) => !ui.selNotes.has(n.id));
     ui.selNotes.clear();
   } else {
     found.track.clips.splice(found.track.clips.indexOf(found.clip), 1);
     ui.selClip = null;
+    ui.selNotes.clear();
   }
   store.commit();
 }
@@ -390,7 +518,7 @@ function nudgeNotes(dx, dy) {
 
 window.addEventListener('keydown', (e) => {
   const el = e.target;
-  if ((el.tagName === 'INPUT' && el.type !== 'range') || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || $('help').open) return;
+  if ((el.tagName === 'INPUT' && el.type !== 'range') || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || document.querySelector('dialog[open], .tut')) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
 
@@ -415,12 +543,15 @@ window.addEventListener('keydown', (e) => {
     if (nudgeNotes(d[0], d[1])) e.preventDefault();
     return;
   }
-  if (e.code === 'KeyZ') { octave = clamp(octave - 1, -3, 3); return; }
-  if (e.code === 'KeyX') { octave = clamp(octave + 1, -3, 3); return; }
+  if (e.code === 'KeyZ' || e.code === 'KeyX') {
+    store.ui.octave = clamp(store.ui.octave + (e.code === 'KeyX' ? 1 : -1), -2, 3);
+    store.uiChanged();
+    return;
+  }
 
   const tr = store.track(store.ui.selTrack);
   if (!tr || tr.type === 'audio' || e.repeat || heldKeys.has(e.code)) return;
-  const pitch = tr.type === 'drums' ? DRUM_KEYS[e.code] : e.code in NOTE_KEYS ? 60 + octave * 12 + NOTE_KEYS[e.code] : undefined;
+  const pitch = tr.type === 'drums' ? DRUM_KEYS[e.code] : e.code in NOTE_KEYS ? 60 + store.ui.octave * 12 + NOTE_KEYS[e.code] : undefined;
   if (pitch == null) return;
   heldKeys.set(e.code, { id: tr.id, pitch });
   engine.liveOn(tr.id, pitch, 0.8);
@@ -440,14 +571,16 @@ window.addEventListener('blur', () => {
 // ---- per-frame: playhead, position readout, meters ----
 
 const levels = new Map();
-function setMeter(el, id) {
-  if (!el) return;
+function setMeters(id, els) {
   const prev = levels.get(id) || 0;
   const lv = Math.max(engine.level(id), prev * 0.88);
   levels.set(id, lv);
   const dbv = lv > 0.0005 ? 20 * Math.log10(lv) : -60;
-  el.style.width = `${clamp((dbv + 54) / 54, 0, 1) * 100}%`;
-  el.classList.toggle('hot', lv > 0.98);
+  const shown = clamp((dbv + 54) / 54, 0, 1).toFixed(3);
+  for (const el of els) {
+    el.style.setProperty('--lv', shown);
+    el.classList.toggle('hot', lv > 0.98);
+  }
 }
 
 function frame() {
@@ -469,8 +602,7 @@ function frame() {
     prPlayhead.style.transform = `translateX(${+d.left + rel * +d.ppb}px)`;
   }
   if (engine.graph) {
-    for (const [id, el] of app.el.meters) setMeter(el, id);
-    setMeter(app.el.masterMeter, null);
+    for (const [id, els] of app.el.meters) setMeters(id, els);
   }
   // Stop at the end of the song (unless looping or recording).
   const p = store.project;
@@ -485,6 +617,8 @@ document.documentElement.lang = store.ui.lang;
 app.render();
 requestAnimationFrame(frame);
 loadMissingBuffers();
+app.ensureSoundFont();
+if (!tutorialSeen()) setTimeout(() => startTutorial(app), 300);
 window.__daw = app; // handy for debugging and the e2e test
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {

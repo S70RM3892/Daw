@@ -1,10 +1,9 @@
 import { h, drag, isDoubleClick } from './dom.js';
-import { newClip, projectEnd } from '../model.js';
+import { newClip, projectEnd, faderGain } from '../model.js';
 import { snapTo, formatDb } from '../util.js';
-import { faderGain } from '../model.js';
 
 export const HEAD_W = 236;
-const LANE_H = 76;
+export const ICONS = { synth: '∿', gm: '🎹', drums: '🥁', audio: '🎤' };
 
 export function arrangeBeats(p) {
   return Math.max(64, Math.ceil((projectEnd(p) + 32) / 4) * 4);
@@ -15,6 +14,7 @@ export function renderArrange(app) {
   const p = store.project;
   const ui = store.ui;
   const ppb = ui.ppb;
+  const laneH = ui.touch ? 88 : 76;
   const total = arrangeBeats(p);
   const W = total * ppb;
   const grid = ppb >= 40 ? 0.25 : ppb >= 14 ? 1 : 4; // arrangement snap follows zoom
@@ -42,7 +42,7 @@ export function renderArrange(app) {
     const b0 = beatAt(e.clientX);
     let moved = false;
     drag((ev) => {
-      if (Math.abs(ev.clientX - e.clientX) > 4) moved = true;
+      if (Math.abs(ev.clientX - e.clientX) > 8) moved = true;
       if (!moved) return;
       const a = snapTo(Math.min(b0, beatAt(ev.clientX)), 1);
       const b = Math.max(a + 1, snapTo(Math.max(b0, beatAt(ev.clientX)), 1));
@@ -54,18 +54,16 @@ export function renderArrange(app) {
     });
   });
 
-  const inner = h('div', { class: 'arr-inner', style: `width:${HEAD_W + W}px;--ppb:${ppb}px` },
+  const inner = h('div', { class: 'arr-inner', style: `width:${HEAD_W + W}px;--ppb:${ppb}px;--lane-h:${laneH}px` },
     h('div', { class: 'ruler-row' }, h('div', { class: 'corner', style: `width:${HEAD_W}px` }, p.name), ruler));
-
-  app.el.meters = new Map();
 
   // ---- tracks ----
   p.tracks.forEach((tr) => {
     const meter = h('div', { class: 'meter-fill' });
-    app.el.meters.set(tr.id, meter);
+    app.addMeter(tr.id, meter);
 
     const name = h('input', {
-      class: 'track-name', value: tr.name, spellcheck: false, 'aria-label': 'Track name',
+      class: 'track-name', value: tr.name, 'aria-label': 'Track name',
       onchange: () => { tr.name = name.value.trim() || tr.name; store.commit(); },
     });
     const volVal = h('span', { class: 'val' }, formatDb(faderGain(tr.volume)));
@@ -74,50 +72,42 @@ export function renderArrange(app) {
       oninput: () => { tr.volume = +vol.value; volVal.textContent = formatDb(faderGain(tr.volume)); engine.sync(); },
       onchange: () => store.commit(),
     });
-    const pan = h('input', {
-      type: 'range', class: 'pan', min: -1, max: 1, step: 0.05, title: t('pan'), 'aria-label': t('pan'), value: tr.pan,
-      oninput: () => { tr.pan = +pan.value; engine.sync(); },
-      onchange: () => store.commit(),
-      ondblclick: () => { tr.pan = 0; store.commit(); },
-    });
-    const icon = { synth: '∿', drums: '◉', audio: '♫' }[tr.type];
 
     const head = h('div', {
       class: `track-head ${ui.selTrack === tr.id ? 'sel' : ''}`, style: `width:${HEAD_W}px;--c:${tr.color}`,
-      onpointerdown: (e) => { if (!e.target.closest('input,button')) select(tr.id, null); },
+      onclick: (e) => { if (!e.target.closest('input,button')) select(tr.id, null); },
     },
       h('div', { class: 'th-row' },
-        h('span', { class: 'th-icon' }, icon), name,
+        h('span', { class: 'th-icon' }, ICONS[tr.type]), name,
         h('button', { class: `mini ${tr.mute ? 'on-mute' : ''}`, title: t('mute'), 'aria-label': t('mute'), onclick: () => { tr.mute = !tr.mute; store.commit(); } }, 'M'),
         h('button', { class: `mini ${tr.solo ? 'on-solo' : ''}`, title: t('solo'), 'aria-label': t('solo'), onclick: () => { tr.solo = !tr.solo; store.commit(); } }, 'S'),
         h('button', { class: 'mini del', title: t('deleteTrack'), 'aria-label': t('deleteTrack'), onclick: () => app.deleteTrack(tr) }, '×')),
-      h('div', { class: 'th-row' }, vol, pan),
-      h('div', { class: 'th-row' }, h('div', { class: 'meter' }, meter), volVal));
+      h('div', { class: 'th-row' }, vol, volVal),
+      h('div', { class: 'th-row' }, h('div', { class: 'meter' }, meter)));
 
     const lane = h('div', { class: 'lane', style: `width:${W}px`, data: { trackId: tr.id } });
-    lane.addEventListener('pointerdown', (e) => {
+    // `click` (not pointerdown) so that a finger can still scroll the timeline from an empty lane.
+    lane.addEventListener('click', (e) => {
       if (e.target !== lane) return;
       const beat = (e.clientX - lane.getBoundingClientRect().left) / ppb;
-      const dbl = isDoubleClick(`lane:${tr.id}`);
-      if (dbl && tr.type !== 'audio') {
-        const start = Math.floor(beat / 4) * 4;
-        const clip = newClip(start, 4, tr.name);
-        tr.clips.push(clip);
-        ui.selTrack = tr.id;
-        ui.selClip = clip.id;
-        ui.selNotes.clear();
-        store.commit();
-      } else {
-        select(tr.id, null);
-      }
+      const create = tr.type !== 'audio' && (ui.tool === 'draw' || isDoubleClick(`lane:${tr.id}`));
+      if (!create) { select(tr.id, null); return; }
+      const clip = newClip(Math.floor(beat / 4) * 4, 4, tr.name);
+      tr.clips.push(clip);
+      ui.selTrack = tr.id;
+      ui.selClip = clip.id;
+      ui.selNotes.clear();
+      ui.tab = 'editor';
+      store.commit();
     });
 
-    for (const c of tr.clips) lane.append(clipEl(app, tr, c, ppb, grid, select));
+    for (const c of tr.clips) lane.append(clipEl(app, tr, c, ppb, grid, laneH, select));
     inner.append(h('div', { class: 'track-row' }, head, lane));
   });
 
   inner.append(h('div', { class: 'add-row' },
-    h('div', { class: 'add-btns', style: `width:${HEAD_W}px` },
+    h('div', { class: 'add-btns', id: 'add-btns' },
+      h('button', { class: 'btn text', onclick: () => app.addTrack('gm') }, t('addGm')),
       h('button', { class: 'btn text', onclick: () => app.addTrack('synth') }, t('addSynth')),
       h('button', { class: 'btn text', onclick: () => app.addTrack('drums') }, t('addDrums')),
       h('button', { class: 'btn text', onclick: () => app.pickAudio() }, t('addAudio')))));
@@ -128,9 +118,16 @@ export function renderArrange(app) {
   app.el.playhead = h('div', { class: 'playhead' });
   inner.append(app.el.playhead);
   app.el.arr.replaceChildren(inner);
+
+  // ---- floating zoom buttons (pinch works too) ----
+  app.el.arrFloat.replaceChildren(
+    h('div', { class: 'spacer' }),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn', title: t('zoomOut'), 'aria-label': t('zoomOut'), onclick: () => app.zoom(1 / 1.5) }, '−'),
+      h('button', { class: 'btn', title: t('zoomIn'), 'aria-label': t('zoomIn'), onclick: () => app.zoom(1.5) }, '+')));
 }
 
-function clipEl(app, tr, c, ppb, grid, select) {
+function clipEl(app, tr, c, ppb, grid, laneH, select) {
   const { store, engine } = app;
   const ui = store.ui;
   const cv = h('canvas', { class: 'clip-cv' });
@@ -140,18 +137,38 @@ function clipEl(app, tr, c, ppb, grid, select) {
     data: { clipId: c.id },
   }, h('div', { class: 'clip-name' }, c.name || tr.name), cv, h('div', { class: 'clip-handle' }));
 
-  if (tr.type === 'audio') drawWave(cv, c, engine, ppb, store.project.bpm);
-  else drawNotes(cv, c, ppb);
+  if (tr.type === 'audio') drawWave(cv, c, engine, ppb, store.project.bpm, laneH);
+  else drawNotes(cv, c, ppb, laneH);
 
+  // Tap / click: erase, select, or (double) open the editor.
+  const activate = () => {
+    if (ui.tool === 'erase') {
+      tr.clips.splice(tr.clips.indexOf(c), 1);
+      if (ui.selClip === c.id) ui.selClip = null;
+      store.commit();
+      return false;
+    }
+    if (isDoubleClick(`clip:${c.id}`) && tr.type !== 'audio') ui.tab = 'editor';
+    if (ui.selTrack === tr.id && ui.selClip === c.id) store.uiChanged();
+    else select(tr.id, c.id);
+    return true;
+  };
+
+  // A finger only drags a clip that is already selected; otherwise the touch scrolls the timeline
+  // and the tap (click) selects it. Mouse and pen act immediately.
+  el.addEventListener('click', () => { if (app.lastPointer === 'touch' && ui.selClip !== c.id) activate(); });
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
+    if (e.pointerType === 'touch' && ui.selClip !== c.id && ui.tool !== 'erase') return;
     e.stopPropagation();
     const resize = e.target.classList.contains('clip-handle');
-    if (isDoubleClick(`clip:${c.id}`)) app.focusEditor();
-    select(tr.id, c.id);
+    if (!activate()) return;
     const o = { start: c.start, length: c.length };
     let cur = tr;
+    let moved = false;
     drag((ev) => {
+      if (!moved && Math.abs(ev.clientX - e.clientX) + Math.abs(ev.clientY - e.clientY) < 6) return;
+      moved = true;
       const db = snapTo((ev.clientX - e.clientX) / ppb, grid);
       if (resize) {
         c.length = Math.max(grid, o.length + db);
@@ -171,19 +188,19 @@ function clipEl(app, tr, c, ppb, grid, select) {
         }
       }
       store.touch();
-    }, () => store.commit());
+    }, () => { if (moved) store.commit(); });
   });
   return el;
 }
 
-function sizeCanvas(cv, c, ppb) {
+function sizeCanvas(cv, c, ppb, laneH) {
   cv.width = Math.min(8000, Math.max(1, Math.round(c.length * ppb)));
-  cv.height = LANE_H - 26;
+  cv.height = laneH - 26;
   return cv.getContext('2d');
 }
 
-function drawNotes(cv, c, ppb) {
-  const g = sizeCanvas(cv, c, ppb);
+function drawNotes(cv, c, ppb, laneH) {
+  const g = sizeCanvas(cv, c, ppb, laneH);
   if (!c.notes.length) return;
   let lo = 127;
   let hi = 0;
@@ -199,8 +216,8 @@ function drawNotes(cv, c, ppb) {
   }
 }
 
-function drawWave(cv, c, engine, ppb, bpm) {
-  const g = sizeCanvas(cv, c, ppb);
+function drawWave(cv, c, engine, ppb, bpm, laneH) {
+  const g = sizeCanvas(cv, c, ppb, laneH);
   const pk = engine.peaks.get(c.bufferId);
   if (!pk) return;
   const mid = cv.height / 2;

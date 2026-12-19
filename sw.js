@@ -1,5 +1,5 @@
 // Network-first with a cache fallback: always fresh when online, still usable offline.
-const CACHE = 'daw-v1';
+const CACHE = 'beatsforge-v2';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));

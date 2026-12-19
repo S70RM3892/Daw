@@ -20,6 +20,7 @@ const url = `http://localhost:${server.address().port}/`;
 
 const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ja-JP', permissions: ['microphone'] });
+await ctx.addInitScript(() => localStorage.setItem('bf.tutorialDone', '1')); // the first-run guide is tested separately below
 const page = await ctx.newPage();
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -91,10 +92,10 @@ try {
     console.log('     render', r);
   });
 
-  await step('double-click a lane creates a clip; click in the piano roll adds a note; undo works', async () => {
+  await step('with the Draw tool a click on a lane creates a clip; click in the piano roll adds a note; undo works', async () => {
     const lane = page.locator('.lane').nth(3);
     const box = await lane.boundingBox();
-    await page.mouse.dblclick(box.x + 24 * 4 * 1.5, box.y + 30); // bar 2 of the Lead track (empty)
+    await page.mouse.click(box.x + 24 * 4 * 1.5, box.y + 30); // bar 2 of the Lead track (empty)
     await count('.clip', 8);
     await page.waitForSelector('.pr-grid');
     const grid = await page.locator('.pr-grid').boundingBox();
@@ -137,6 +138,7 @@ try {
 
   await step('synth parameters and mixer controls reach the audio graph', async () => {
     await page.locator('.track-head').nth(1).click({ position: { x: 8, y: 60 } });
+    await page.locator('[data-tab=device]').click();
     await page.locator('#device select').first().selectOption('Pad');
     const r = await page.evaluate(async () => {
       const { store, engine } = window.__daw;
@@ -176,6 +178,7 @@ try {
     const [dl] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')]);
     const file = await dl.path();
     const before = await page.evaluate(() => JSON.stringify(window.__daw.store.project));
+    await page.locator('#btn-menu').click();
     await page.getByRole('button', { name: '新規' }).click();
     await count('.track-row', 2);
     await page.setInputFiles('#proj-file', { name: 'Demo.dawproj.json', mimeType: 'application/json', buffer: fs.readFileSync(file) });
@@ -194,15 +197,169 @@ try {
   });
 
   await step('language switch', async () => {
-    await page.getByRole('button', { name: 'Language' }).click();
-    await page.getByRole('button', { name: 'Export WAV' }).waitFor();
-    await page.getByRole('button', { name: 'Language' }).click();
+    await page.locator('#btn-menu').click();
+    await page.getByRole('button', { name: 'English' }).click();
+    await page.getByRole('tab', { name: 'Mixer' }).waitFor();
+    await page.locator('#btn-menu').click();
+    await page.getByRole('button', { name: '日本語' }).click();
+    await page.getByRole('tab', { name: 'ミキサー' }).waitFor();
+  });
+
+  await step('sampled GM instrument and drum kit: bank loads, plays live and renders offline', async () => {
+    const r = await page.evaluate(async () => {
+      const app = window.__daw;
+      const { engine, store } = app;
+      const { renderProject } = await import('./js/audio/engine.js');
+      const { newProject, newTrack, newClip, newNote } = await import('./js/model.js');
+      const gm = app.addTrack('gm');
+      gm.gm.program = 0;
+      await engine.sfLoading;
+      engine.liveOn(gm.id, 60, 0.9);
+      await new Promise((r) => setTimeout(r, 250));
+      const live = engine.level(gm.id);
+      engine.liveOff(gm.id, 60);
+      // offline: a piano chord and a sampled kick + snare
+      const p = newProject();
+      const a = newTrack('gm', 0); a.gm.program = 48;
+      const d = newTrack('drums', 1); d.kit = 0;
+      const ca = newClip(0, 4); ca.notes.push(newNote(60, 0, 2), newNote(64, 0, 2), newNote(67, 0, 2));
+      const cd = newClip(0, 4); cd.notes.push(newNote(36, 0, 0.25), newNote(38, 1, 0.25));
+      a.clips.push(ca); d.clips.push(cd); p.tracks.push(a, d);
+      const peakOf = async (proj) => { const b = await renderProject(proj, new Map(), engine.sf); let m = 0, bad = 0; for (const v of b.getChannelData(0)) { if (!(Math.abs(v) >= 0)) bad++; m = Math.max(m, Math.abs(v)); } return { m, bad }; };
+      const both = await peakOf(p);
+      a.mute = true; const drums = await peakOf(p);
+      a.mute = false; d.mute = true; const strings = await peakOf(p);
+      store.undo();
+      return { names: engine.sf.programNames().slice(0, 2), live, both, drums, strings };
+    });
+    console.log('     gm', JSON.stringify(r));
+    assert.ok(r.names[0] && r.live > 0.01, 'live GM note is silent');
+    for (const k of ['both', 'drums', 'strings']) { assert.equal(r[k].bad, 0); assert.ok(r[k].m > 0.03 && r[k].m <= 1.2, `${k} peak ${r[k].m}`); }
+  });
+
+  await step('mixer strips and on-screen keys', async () => {
+    await page.locator('[data-tab=mixer]').click();
+    await count('.strip', (await page.evaluate(() => window.__daw.store.project.tracks.length)) + 1);
+    await page.locator('.track-head').nth(1).click({ position: { x: 8, y: 60 } });
+    await page.locator('[data-tab=keys]').click();
+    await count('.pk.white', 15);
+    const key = await page.locator('.pk.white').nth(3).boundingBox();
+    await page.mouse.move(key.x + key.width / 2, key.y + key.height * 0.8);
+    await page.mouse.down();
+    await wait(150);
+    const held = await page.evaluate(() => ({ n: window.__daw.engine.live.size, lv: window.__daw.engine.level(window.__daw.store.ui.selTrack) }));
+    await page.mouse.up();
+    assert.equal(held.n, 1);
+    assert.ok(held.lv > 0.005, `level ${held.lv}`);
+    assert.equal(await page.evaluate(() => window.__daw.engine.live.size), 0);
+    await page.locator('.track-head').nth(0).click({ position: { x: 8, y: 60 } });
+    await count('.pad', 10);
+    await page.locator('[data-tab=editor]').click();
   });
 
   await page.evaluate(() => { window.__daw.loadDemo(); });
   await page.locator('.clip').nth(6).click({ position: { x: 30, y: 30 } });
   await wait(300);
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
+
+  // ---- tablet: 1280x800 touch screen, fresh profile ----
+  const tctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true, isMobile: true, locale: 'ja-JP' });
+  const tp = await tctx.newPage();
+  tp.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  tp.on('pageerror', (e) => errors.push(String(e)));
+  tp.on('dialog', (d) => d.accept());
+  const cdp = await tctx.newCDPSession(tp);
+  const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+  const swipe = async (x0, y0, x1, y1) => {
+    await touch('touchStart', [[x0, y0]]);
+    for (let i = 1; i <= 6; i++) { await touch('touchMove', [[x0 + ((x1 - x0) * i) / 6, y0 + ((y1 - y0) * i) / 6]]); await tp.waitForTimeout(20); }
+    await touch('touchEnd', []);
+    await tp.waitForTimeout(120);
+  };
+  const tcount = (sel, n) => tp.waitForFunction(([s, k]) => document.querySelectorAll(s).length === k, [sel, n], { timeout: 3000 })
+    .catch(async () => assert.fail(`expected ${n} x "${sel}", found ${await tp.locator(sel).count()}`));
+  const sel = () => tp.evaluate(() => { const { store } = window.__daw; const f = store.findClip(store.ui.selClip); return f && { start: f.clip.start, notes: f.clip.notes.map((n) => [n.start, n.pitch]) }; });
+  // The UI is rebuilt on every change, so an element can be swapped out mid-measurement: retry.
+  const box = async (loc) => { for (let i = 0; i < 40; i++) { const b = await loc.boundingBox().catch(() => null); if (b) return b; await tp.waitForTimeout(50); } assert.fail(`no box for ${loc}`); };
+  await tp.goto(url);
+
+  await step('tablet: first-run guide appears once and can be walked through', async () => {
+    await tp.waitForSelector('.tut-card');
+    for (let i = 0; i < 5; i++) await tp.getByRole('button', { name: '次へ' }).tap();
+    await tp.getByRole('button', { name: '始める' }).tap();
+    await tcount('.tut', 0);
+    await tp.reload();
+    await tp.waitForSelector('.track-row');
+    await tp.waitForTimeout(600);
+    await tcount('.tut', 0);
+    assert.ok(await tp.evaluate(() => document.body.classList.contains('touch')));
+  });
+
+  await step('tablet: every control in the top bar is at least 44 px tall and nothing overflows', async () => {
+    const r = await tp.evaluate(() => ({
+      small: [...document.querySelectorAll('#top button, #tabs button')].filter((b) => b.getBoundingClientRect().height < 44).length,
+      overflow: document.querySelector('#top').scrollWidth - document.querySelector('#top').clientWidth,
+    }));
+    assert.deepEqual(r, { small: 0, overflow: 0 });
+  });
+
+  await step('tablet: tap creates a clip and a note; a finger drags the note; swipe scrolls instead of editing', async () => {
+    const lane = await box(tp.locator('.lane').nth(3));
+    await tp.touchscreen.tap(lane.x + 24 * 4 * 1.5, lane.y + 40);
+    await tcount('.clip', 8);
+    await tp.waitForSelector('.pr-grid');
+    const sc = await box(tp.locator('.pr-scroll'));
+    const grid = await box(tp.locator('.pr-grid'));
+    // a swipe over the empty grid must scroll it, not add notes
+    const top0 = await tp.evaluate(() => document.querySelector('.pr-scroll').scrollTop);
+    await swipe(sc.x + 400, sc.y + 200, sc.x + 400, sc.y + 80);
+    const top1 = await tp.evaluate(() => document.querySelector('.pr-scroll').scrollTop);
+    assert.ok(top1 > top0 + 40, `scroll ${top0} -> ${top1}`);
+    assert.equal((await sel()).notes.length, 0);
+    await tp.touchscreen.tap(grid.x + 96 * 1.1, sc.y + 150);
+    await tcount('.note', 1);
+    const before = (await sel()).notes[0];
+    assert.equal(before[0], 1);
+    const n = await box(tp.locator('.note'));
+    await swipe(n.x + 6, n.y + n.height / 2, n.x + 6 + 96, n.y + n.height / 2 - 48);
+    const after = (await sel()).notes[0];
+    assert.deepEqual(after, [2, before[1] + 2]);
+    // erase tool removes it with a tap
+    await tp.getByRole('radio', { name: '消す' }).tap();
+    const n2 = await box(tp.locator('.note'));
+    await tp.touchscreen.tap(n2.x + 6, n2.y + n2.height / 2);
+    await tcount('.note', 0);
+    await tp.getByRole('radio', { name: '選択' }).tap();
+  });
+
+  await step('tablet: a finger drags the selected clip; pinch zooms the timeline', async () => {
+    const c = await box(tp.locator('.clip.sel'));
+    await swipe(c.x + 30, c.y + 40, c.x + 30 + 96, c.y + 40);
+    assert.equal((await sel()).start, 8);
+    const ppb0 = await tp.evaluate(() => window.__daw.store.ui.ppb);
+    const a = await box(tp.locator('#arr'));
+    const [cx, cy] = [a.x + 700, a.y + 150];
+    await touch('touchStart', [[cx - 40, cy], [cx + 40, cy]]);
+    for (let i = 1; i <= 6; i++) { await touch('touchMove', [[cx - 40 - i * 15, cy], [cx + 40 + i * 15, cy]]); await tp.waitForTimeout(20); }
+    await touch('touchEnd', []);
+    const ppb1 = await tp.evaluate(() => window.__daw.store.ui.ppb);
+    assert.ok(ppb1 > ppb0 * 1.5, `ppb ${ppb0} -> ${ppb1}`);
+  });
+
+  await step('tablet: pads and piano keys play with several fingers at once', async () => {
+    await tp.locator('.track-head').nth(2).tap({ position: { x: 8, y: 70 } });
+    await tp.locator('[data-tab=keys]').tap();
+    await tcount('.pk.white', 15);
+    const k = await Promise.all([0, 2, 4].map((i) => box(tp.locator('.pk.white').nth(i))));
+    await touch('touchStart', k.map((b) => [b.x + b.width / 2, b.y + b.height * 0.8]));
+    await tp.waitForTimeout(150);
+    assert.equal(await tp.evaluate(() => window.__daw.engine.live.size), 3);
+    await touch('touchEnd', []);
+    await tp.waitForTimeout(80);
+    assert.equal(await tp.evaluate(() => window.__daw.engine.live.size), 0);
+  });
+  if (process.argv[2]) await tp.screenshot({ path: process.argv[2].replace(/\.png$/, '-tablet.png') });
+  await tctx.close();
 
   assert.deepEqual(errors, [], 'console errors');
   console.log('ALL PASSED');

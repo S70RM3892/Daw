@@ -21,18 +21,28 @@ export function synthNoteOn(ctx, dest, s, pitch, vel, t0) {
   filt.type = 'lowpass';
   filt.Q.value = s.res;
 
-  const o1 = ctx.createOscillator();
-  o1.type = s.osc1;
-  o1.frequency.value = f;
+  // Oscillator 1 can be stacked ("unison"): several copies spread a few cents apart give the
+  // wide supersaw sound. Levels are scaled by 1/sqrt(n) so loudness stays about the same.
+  const n = clamp(Math.round(s.unison || 1), 1, 7);
+  const stack = [];
+  for (let i = 0; i < n; i++) {
+    const o = ctx.createOscillator();
+    o.type = s.osc1;
+    o.frequency.value = f;
+    o.detune.value = n === 1 ? 0 : (s.spread ?? 20) * ((2 * i) / (n - 1) - 1);
+    stack.push(o);
+  }
+  const o1 = stack[0];
   const o2 = ctx.createOscillator();
   o2.type = s.osc2;
   o2.frequency.value = f * 2 ** s.osc2Oct;
   o2.detune.value = s.detune;
   const g1 = ctx.createGain();
-  g1.gain.value = 1 - s.mix;
+  g1.gain.value = (1 - s.mix) / Math.sqrt(n);
   const g2 = ctx.createGain();
   g2.gain.value = s.mix;
-  o1.connect(g1).connect(filt);
+  for (const o of stack) o.connect(g1);
+  g1.connect(filt);
   o2.connect(g2).connect(filt);
   filt.connect(amp).connect(dest);
 
@@ -46,8 +56,9 @@ export function synthNoteOn(ctx, dest, s, pitch, vel, t0) {
   filt.frequency.linearRampToValueAtTime(top, t0 + A);
   filt.frequency.setTargetAtTime(base, t0 + A, D / 3);
 
-  o1.start(t0);
+  for (const o of stack) o.start(t0);
   o2.start(t0);
+  const stopAll = (t) => { for (const o of stack) o.stop(t); o2.stop(t); };
   // Drop the finished voice out of the graph so it stops costing CPU.
   o2.onended = () => amp.disconnect();
 
@@ -66,16 +77,14 @@ export function synthNoteOn(ctx, dest, s, pitch, vel, t0) {
       }
       amp.gain.setTargetAtTime(0, t, R / 4);
       voice.endTime = t + R * 2 + 0.05;
-      o1.stop(voice.endTime);
-      o2.stop(voice.endTime);
+      stopAll(voice.endTime);
     },
     kill(t) {
       voice.released = true;
       amp.gain.cancelScheduledValues(t);
       amp.gain.setTargetAtTime(0, t, 0.005);
       voice.endTime = t + 0.06;
-      o1.stop(voice.endTime);
-      o2.stop(voice.endTime);
+      stopAll(voice.endTime);
     },
   };
   return voice;
