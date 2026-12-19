@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DAW — 無料のブラウザ音楽制作 / Free browser music studio</title>
+  <meta name="description" content="インストール不要・無料・オープンなブラウザDAW。シンセ、ドラム、オーディオ録音、ピアノロール、ミキサー、WAV書き出し。">
+  <meta name="theme-color" content="#14161a">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header id="top"></header>
+  <main>
+    <div id="arr" aria-label="Arrangement"></div>
+    <div id="bottom">
+      <aside id="device" aria-label="Device"></aside>
+      <section id="editor" aria-label="Editor"></section>
+    </div>
+  </main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <dialog id="help"></dialog>
+  <input type="file" id="audio-file" accept="audio/*" multiple hidden>
+  <input type="file" id="proj-file" accept=".json,application/json" hidden>
+  <noscript>This app needs JavaScript.</noscript>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
