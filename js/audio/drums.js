@@ -17,6 +17,12 @@ export function drumHit(ctx, dest, noise, pitch, vel, t) {
   out.gain.value = vel;
   out.connect(dest);
   let dur = 0.3;
+  // Disconnect the hit once its last source has finished, so it stops costing CPU.
+  let pending = 0;
+  const track = (src) => {
+    pending++;
+    src.onended = () => { if (--pending === 0) out.disconnect(); };
+  };
 
   const tone = (type, f0, f1, sweep, peak, decay) => {
     const o = ctx.createOscillator();
@@ -27,6 +33,7 @@ export function drumHit(ctx, dest, noise, pitch, vel, t) {
     g.gain.setValueAtTime(peak, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
     o.connect(g).connect(out);
+    track(o);
     o.start(t);
     o.stop(t + decay + 0.02);
     dur = Math.max(dur, decay + 0.02);
@@ -44,6 +51,7 @@ export function drumHit(ctx, dest, noise, pitch, vel, t) {
     g.gain.setValueAtTime(peak, t + delay);
     g.gain.exponentialRampToValueAtTime(0.0001, t + delay + decay);
     src.connect(f).connect(g).connect(out);
+    track(src);
     src.start(t + delay);
     src.stop(t + delay + decay + 0.02);
     dur = Math.max(dur, delay + decay + 0.02);

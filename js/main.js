@@ -382,7 +382,7 @@ function nudgeNotes(dx, dy) {
     if (!ui.selNotes.has(n.id)) continue;
     n.start = clamp(n.start + dx * ui.snap, 0, Math.max(0, found.clip.length - ui.snap / 2));
     if (rows) n.pitch = rows[clamp(rows.indexOf(n.pitch) - dy, 0, rows.length - 1)];
-    else n.pitch = clamp(n.pitch + dy, 24, 108);
+    else n.pitch = clamp(n.pitch + dy, 21, 108);
   }
   store.commit();
   return true;

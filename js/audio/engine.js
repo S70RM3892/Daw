@@ -230,18 +230,46 @@ export class Engine {
   }
 }
 
-/** Render the whole song offline. Returns an AudioBuffer. */
+/**
+ * Render the whole song offline. Returns an AudioBuffer.
+ *
+ * Voices are created a few seconds ahead of the render position instead of all up front:
+ * every node that exists costs CPU for the whole render, so scheduling a full song at once
+ * makes long projects take many minutes. Browsers without OfflineAudioContext.suspend()
+ * fall back to scheduling everything (slower, same result).
+ */
 export async function renderProject(project, buffers, sampleRate = RENDER_RATE) {
   const end = projectEnd(project);
   if (end <= 0) throw new Error('empty');
   const spb = 60 / project.bpm;
-  const ctx = new OfflineAudioContext(2, Math.ceil((end * spb + 2.5) * sampleRate), sampleRate);
+  const total = end * spb + 2.5;
+  const ctx = new OfflineAudioContext(2, Math.ceil(total * sampleRate), sampleRate);
   const graph = new Graph(ctx);
   graph.sync(project);
-  for (const ev of eventsInWindow(project, 0, end)) {
-    const time = ev.beat * spb;
-    if (ev.kind === 'audio') graph.playBuffer(ev.trackId, buffers.get(ev.clip.bufferId), time, ev.clip.offset || 0, ev.clip.length * spb);
-    else graph.noteOn(ev.trackId, ev.pitch, ev.vel, time, ev.length * spb);
+
+  let cursor = 0;
+  const scheduleUntil = (seconds) => {
+    const to = Math.min(end, seconds / spb);
+    if (to <= cursor) return;
+    for (const ev of eventsInWindow(project, cursor, to)) {
+      const time = ev.beat * spb;
+      if (ev.kind === 'audio') graph.playBuffer(ev.trackId, buffers.get(ev.clip.bufferId), time, ev.clip.offset || 0, ev.clip.length * spb);
+      else graph.noteOn(ev.trackId, ev.pitch, ev.vel, time, ev.length * spb);
+    }
+    cursor = to;
+  };
+
+  const STEP = 2; // seconds per scheduling window; always stay one window ahead
+  if (typeof ctx.suspend === 'function') {
+    scheduleUntil(2 * STEP);
+    for (let t = STEP; t < total - 0.01; t += STEP) {
+      ctx.suspend(t).then(() => {
+        scheduleUntil(t + 2 * STEP);
+        ctx.resume();
+      });
+    }
+  } else {
+    scheduleUntil(Infinity);
   }
   return ctx.startRendering();
 }

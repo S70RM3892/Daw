@@ -4,7 +4,7 @@ import { clamp, snapTo, noteName, isBlackKey } from '../util.js';
 
 const KEYS_W = 64;
 const HI = 108;
-const LO = 24;
+const LO = 21; // A0, low enough for sub-bass lines
 let lastLength = 0.5;
 let shownClip = null;
 

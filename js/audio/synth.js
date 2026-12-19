@@ -48,6 +48,8 @@ export function synthNoteOn(ctx, dest, s, pitch, vel, t0) {
 
   o1.start(t0);
   o2.start(t0);
+  // Drop the finished voice out of the graph so it stops costing CPU.
+  o2.onended = () => amp.disconnect();
 
   const voice = {
     endTime: Infinity,
