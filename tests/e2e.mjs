@@ -262,6 +262,54 @@ try {
   await wait(300);
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
 
+  await step('loop station: record a loop from the mic and from app sound, overdub, undo, send to tracks', async () => {
+    await page.evaluate(() => { const { store } = window.__daw; store.project.bpm = 240; store.commit(); }); // 1 bar = 1 s
+    await page.locator('[data-tab=looper]').click();
+    await count('.lp-slot', 6);
+    await page.locator('#looper select').nth(1).selectOption('1');
+    const rms = (i) => page.evaluate((i) => { const b = window.__daw.looper.slots[i].buffer; if (!b) return -1; const d = b.getChannelData(0); let s = 0; for (const v of d) s += v * v; return Math.sqrt(s / d.length); }, i);
+    const state = (i) => page.evaluate((i) => window.__daw.looper.slots[i].state, i);
+    // mic (fake device): count-in bar, then exactly one bar
+    await page.locator('.lp-main').nth(0).click();
+    await page.waitForFunction(() => window.__daw.looper.slots[0].state === 'armed');
+    await page.waitForFunction(() => window.__daw.looper.slots[0].state === 'recording', null, { timeout: 4000 });
+    await page.waitForFunction(() => window.__daw.looper.slots[0].state === 'playing', null, { timeout: 4000 });
+    const info = await page.evaluate(() => { const { looper, engine } = window.__daw; const s = looper.slots[0]; return { dur: s.buffer.duration, len: s.len, prog: looper.progress(0), sr: engine.ctx.sampleRate }; });
+    assert.ok(Math.abs(info.dur - 1) < 0.001 && info.prog >= 0 && info.prog <= 1, JSON.stringify(info));
+    assert.ok((await rms(0)) > 0.001, `mic loop rms ${await rms(0)}`);
+    const heard = await page.evaluate(async () => { let m = 0; for (let k = 0; k < 60; k++) { m = Math.max(m, window.__daw.engine.level(null)); await new Promise((r) => setTimeout(r, 20)); } return m; });
+    assert.ok(heard > 0.001, `loop is not audible (${heard})`);
+    // app sound: hold a synth note through the recording of slot 2
+    await page.locator('#looper select').nth(0).selectOption('app');
+    await page.locator('.lp-main').nth(1).click();
+    await page.evaluate(() => { const { engine, store } = window.__daw; const tr = store.project.tracks.find((t) => t.type === 'synth'); engine.liveOn(tr.id, 60, 0.9); window.__held = tr.id; });
+    await page.waitForFunction(() => window.__daw.looper.slots[1].state === 'playing', null, { timeout: 5000 });
+    await page.evaluate(() => window.__daw.engine.liveOff(window.__held, 60));
+    const a1 = await rms(1);
+    assert.ok(a1 > 0.01, `app loop rms ${a1}`);
+    // overdub adds to it, undo restores it
+    await page.evaluate(() => window.__daw.engine.liveOn(window.__held, 67, 0.9));
+    await page.getByRole('button', { name: /重ねる/ }).nth(1).click();
+    await page.waitForFunction(() => window.__daw.looper.slots[1].prev && !window.__daw.looper.rec, null, { timeout: 5000 });
+    await page.evaluate(() => window.__daw.engine.liveOff(window.__held, 67));
+    const a2 = await rms(1);
+    assert.ok(a2 > a1 * 1.05, `overdub rms ${a1} -> ${a2}`);
+    await page.getByRole('button', { name: 'ループ 2 重ね録りを取り消す' }).click();
+    assert.ok(Math.abs((await rms(1)) - a1) < 1e-6);
+    // stop / play, then send to the arrangement
+    await page.locator('.lp-main').nth(1).click();
+    assert.equal(await state(1), 'stopped');
+    await page.locator('.lp-main').nth(1).click();
+    assert.equal(await state(1), 'playing');
+    const before = await page.locator('.clip.audio').count();
+    await page.getByRole('button', { name: /アレンジに送る/ }).click();
+    await count('.clip.audio', before + 2);
+    await page.getByRole('button', { name: 'ループ 1 消去' }).click();
+    await page.getByRole('button', { name: 'ループ 2 消去' }).click();
+    assert.equal(await page.evaluate(() => window.__daw.looper.origin), null);
+    await page.locator('[data-tab=editor]').click();
+  });
+
   // ---- tablet: 1280x800 touch screen, fresh profile ----
   const tctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true, isMobile: true, locale: 'ja-JP' });
   const tp = await tctx.newPage();

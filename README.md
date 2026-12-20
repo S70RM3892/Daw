@@ -3,7 +3,7 @@
 無料で使える音楽制作アプリ(DAW)。ブラウザでそのまま動き、Android タブレット用の APK にもなる。
 A free DAW for tablets and browsers — no account, no server, no build step for the web version.
 
-## できること (v0.2)
+## できること (v0.3)
 
 - **タブレット向けUI** — 指とペンの両対応。ツール切替(描く / 選択 / 消す)、2本指ピンチでズーム、
   大きめのボタン、初回ガイド
@@ -14,6 +14,8 @@ A free DAW for tablets and browsers — no account, no server, no build step for
 - **エフェクト** — トラックごとに3バンドEQ・ディレイ・リバーブ・コーラス・ドライブ、マスターリミッター
 - **ミキサー画面** — 縦フェーダー、パン、リバーブ送り、ミュート/ソロ、メーター
 - **鍵盤 / ドラムパッド** — 画面を叩いて演奏(マルチタッチ)。PCキーボード、Web MIDI にも対応
+- **ルーパー(ループステーション)** — 6スロット。マイクまたはアプリの音(鍵盤・パッド・曲)を小節ぴったりで録ってループ再生、
+  重ね録り・取り消し・個別の音量、録ったループをアレンジのトラックへ送る
 - **オーディオ** — 音声ファイルの読み込み、マイク録音、波形表示
 - **保存** — 自動保存、プロジェクトファイル(音声込み)の保存/読み込み、WAV書き出し
 - 元に戻す/やり直す、メトロノーム、日本語/英語切り替え
@@ -64,6 +66,7 @@ npm run e2e        # ブラウザでの通しテスト (Playwright + Chromium �
 | `js/audio/engine.js` | 再生トランスポート(先読みスケジューラ)とオフライン書き出し |
 | `js/audio/graph.js` | ミキサーの信号経路。再生と書き出しで同じものを使う |
 | `js/audio/sf2.js` | SoundFont 2 の読み込みと発音 |
+| `js/audio/looper.js` `rec-worklet.js` | ルーパー(AudioWorklet でサンプル単位に切り出す) |
 | `js/audio/synth.js` `drums.js` | 内蔵シンセ / シンセドラム |
 | `js/ui/` | 上部バー、アレンジ、ノート編集、音色、ミキサー、鍵盤、初回ガイド |
 | `js/native.js` | Android アプリ内でのファイル保存 |

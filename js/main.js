@@ -13,6 +13,8 @@ import { renderPianoRoll } from './ui/pianoroll.js';
 import { renderDevice } from './ui/device.js';
 import { renderMixer } from './ui/mixer.js';
 import { renderKeys } from './ui/keys.js';
+import { renderLooper, tickLooper } from './ui/looper.js';
+import { Looper } from './audio/looper.js';
 import { startTutorial, tutorialSeen } from './ui/tutorial.js';
 
 function loadInitial() {
@@ -42,7 +44,7 @@ const app = {
   t: makeT(() => store.ui.lang),
   el: {
     top: $('top'), arr: $('arr'), arrFloat: $('arr-float'), tabs: $('tabs'), menu: $('menu'),
-    editor: $('editor'), device: $('device'), mixer: $('mixer'), keys: $('keys'),
+    editor: $('editor'), device: $('device'), mixer: $('mixer'), keys: $('keys'), looper: $('looper'),
     meters: new Map(), // track id (null = master) -> meter elements
   },
   rec: null,
@@ -62,7 +64,7 @@ const app = {
       renderTabs();
       // Only the visible panel is rebuilt.
       for (const id of PANELS) app.el[id].hidden = ui.tab !== id;
-      ({ editor: renderPianoRoll, device: renderDevice, mixer: renderMixer, keys: renderKeys })[ui.tab](app);
+      ({ editor: renderPianoRoll, device: renderDevice, mixer: renderMixer, keys: renderKeys, looper: renderLooper })[ui.tab](app);
     });
   },
 
@@ -361,14 +363,30 @@ const app = {
     dlg.showModal();
   },
 
+  /** Put every recorded loop on its own audio track, starting at bar 1. */
+  async loopsToArrangement() {
+    let n = 0;
+    for (let i = 0; i < app.looper.slots.length; i++) {
+      const bytes = app.looper.wav(i);
+      if (!bytes) continue;
+      const name = `Loop ${i + 1}`;
+      await app.importAudio(bytes, `${name}.wav`, 'audio/wav', 0, app.addTrack('audio', name));
+      n++;
+    }
+    if (n) app.toast(app.t('lpSent'));
+  },
+
   deleteSelection() { deleteSelection(); },
   deleteClip() { deleteSelection(true); },
   duplicateClip() { duplicateClip(); },
 };
 
-const PANELS = ['editor', 'device', 'mixer', 'keys'];
-const TAB_ICONS = { editor: '🎼', device: '🎛', mixer: '🎚', keys: '🎹' };
-const TAB_KEYS = { editor: 'tabEditor', device: 'tabDevice', mixer: 'tabMixer', keys: 'tabKeys' };
+app.looper = new Looper(engine);
+app.looper.onChange = () => app.render();
+
+const PANELS = ['editor', 'device', 'mixer', 'keys', 'looper'];
+const TAB_ICONS = { editor: '🎼', device: '🎛', mixer: '🎚', keys: '🎹', looper: '🔁' };
+const TAB_KEYS = { editor: 'tabEditor', device: 'tabDevice', mixer: 'tabMixer', keys: 'tabKeys', looper: 'tabLooper' };
 
 function renderTabs() {
   const ui = store.ui;
@@ -601,6 +619,7 @@ function frame() {
     prPlayhead.style.display = visible ? '' : 'none';
     prPlayhead.style.transform = `translateX(${+d.left + rel * +d.ppb}px)`;
   }
+  if (store.ui.tab === 'looper') tickLooper(app);
   if (engine.graph) {
     for (const [id, els] of app.el.meters) setMeters(id, els);
   }

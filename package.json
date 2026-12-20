@@ -1,6 +1,6 @@
 {
   "name": "beats-forge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Beats forge: a free DAW for tablets and browsers.",

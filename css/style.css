@@ -327,3 +327,37 @@ kbd { background: #0d0f13; border: 1px solid var(--line); border-radius: 4px; pa
 .tut-card p { margin: 0 0 12px; line-height: 1.6; }
 .tut-btns { display: flex; gap: 6px; align-items: center; }
 @media (prefers-reduced-motion: reduce) { .tut-hole, #toast { transition: none; } }
+
+/* ---------- loop station ---------- */
+#looper { display: flex; flex-direction: column; }
+.lp-bar { overflow-x: auto; scrollbar-width: none; }
+.lp-bar::-webkit-scrollbar { display: none; }
+.lp-bar label { display: flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; flex: none; }
+.lp-tempo { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lp-beat { display: flex; gap: 4px; flex: none; }
+.lp-beat i { width: 10px; height: 10px; border-radius: 50%; background: #343a4b; }
+.lp-beat i.on { background: var(--warn); }
+.lp-beat i:first-child.on { background: #fff; }
+.lp-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; padding: 0 10px 10px; }
+@media (max-width: 900px) { .lp-grid { grid-template-columns: repeat(3, 1fr); overflow-y: auto; } }
+.lp-slot { display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
+.lp-main {
+  flex: 1; min-height: 70px; position: relative; overflow: hidden; cursor: pointer; border-radius: 14px;
+  border: 2px solid var(--line); background: var(--panel2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+}
+.lp-main:disabled { opacity: .45; cursor: default; }
+.lp-num { position: absolute; top: 6px; left: 10px; font-weight: 800; color: var(--c); font-size: 1.2em; }
+.lp-state { font-weight: 700; font-size: 1.1em; }
+.lp-len { color: var(--muted); font-size: .85em; }
+.lp-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; background: var(--c); transform-origin: left; transform: scaleX(0); }
+.lp-slot.st-empty .lp-state { color: #ff8d8d; }
+.lp-slot.st-armed .lp-main { border-color: var(--warn); animation: pulse 0.6s infinite; }
+.lp-slot.st-recording .lp-main { border-color: var(--danger); background: #4a2226; }
+.lp-slot.st-recording .lp-prog { background: var(--danger); }
+.lp-slot.st-playing .lp-main { border-color: var(--c); background: color-mix(in srgb, var(--c) 28%, var(--panel2)); }
+.lp-slot.st-stopped .lp-state { color: var(--muted); }
+.lp-row { display: flex; gap: 4px; }
+.lp-row .btn.text { flex: 1; min-width: 0; padding: 0 6px; overflow: hidden; }
+.lp-row .btn { background: var(--panel2); }
+.lp-slot input[type=range] { width: 100%; }
+@media (prefers-reduced-motion: reduce) { .lp-slot.st-armed .lp-main { animation: none; } }
