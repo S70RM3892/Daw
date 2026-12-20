@@ -1,5 +1,6 @@
 import { h } from './dom.js';
 import { clamp, formatPosition } from '../util.js';
+import { stationLabel } from './station.js';
 
 export const TOOLS = [['draw', '✏️', 'toolDraw'], ['select', '👆', 'toolSelect'], ['erase', '🧽', 'toolErase']];
 
@@ -39,6 +40,7 @@ export function renderTopbar(app) {
       h('button', { class: 'btn', title: t('undo'), 'aria-label': t('undo'), disabled: !store.undoStack.length, onclick: () => store.undo() }, '↶'),
       h('button', { class: 'btn', title: t('redo'), 'aria-label': t('redo'), disabled: !store.redoStack.length, onclick: () => store.redo() }, '↷')),
     h('div', { class: 'spacer' }),
+    h('button', { class: 'btn text st-open', id: 'btn-station', onclick: () => app.openStation() }, h('span', { class: 'ico' }, '🔁'), h('span', { class: 'lbl' }, stationLabel(ui.lang))),
     btn('☰', t('menu'), () => app.showMenu(), 'menu-btn', 'btn-menu'),
   );
 }

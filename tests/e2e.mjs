@@ -262,56 +262,139 @@ try {
   await wait(300);
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
 
-  await step('loop station: record a loop from the mic and from app sound, overdub, undo, send to tracks', async () => {
-    await page.evaluate(() => { const { store } = window.__daw; store.project.bpm = 240; store.commit(); }); // 1 bar = 1 s
-    await page.locator('[data-tab=looper]').click();
-    await count('.lp-slot', 6);
-    await page.locator('#looper select').nth(1).selectOption('1');
-    const rms = (i) => page.evaluate((i) => { const b = window.__daw.looper.slots[i].buffer; if (!b) return -1; const d = b.getChannelData(0); let s = 0; for (const v of d) s += v * v; return Math.sqrt(s / d.length); }, i);
-    const state = (i) => page.evaluate((i) => window.__daw.looper.slots[i].state, i);
-    // mic (fake device): count-in bar, then exactly one bar
-    await page.locator('.lp-main').nth(0).click();
-    await page.waitForFunction(() => window.__daw.looper.slots[0].state === 'armed');
-    await page.waitForFunction(() => window.__daw.looper.slots[0].state === 'recording', null, { timeout: 4000 });
-    await page.waitForFunction(() => window.__daw.looper.slots[0].state === 'playing', null, { timeout: 4000 });
-    const info = await page.evaluate(() => { const { looper, engine } = window.__daw; const s = looper.slots[0]; return { dur: s.buffer.duration, len: s.len, prog: looper.progress(0), sr: engine.ctx.sampleRate }; });
-    assert.ok(Math.abs(info.dur - 1) < 0.001 && info.prog >= 0 && info.prog <= 1, JSON.stringify(info));
-    assert.ok((await rms(0)) > 0.001, `mic loop rms ${await rms(0)}`);
-    const heard = await page.evaluate(async () => { let m = 0; for (let k = 0; k < 60; k++) { m = Math.max(m, window.__daw.engine.level(null)); await new Promise((r) => setTimeout(r, 20)); } return m; });
+  await step('loop station: one button records -> plays -> overdubs; later loops lock to the bar', async () => {
+    await page.locator('#btn-station').click();
+    await page.waitForFunction(() => window.__daw.station.ready && window.__daw.station.status);
+    await count('.st-main', 5);
+    assert.equal(await page.locator('#top').isVisible(), false, 'the DAW is hidden in station mode');
+    assert.equal(await page.evaluate(() => window.__daw.station.micError), null);
+    const st = () => page.evaluate(() => { const s = window.__daw.station.status; return { bpm: s.bpm, measure: s.measure, clock0: s.clock0, t: s.tracks.map((x) => ({ state: x.state, len: x.len, alt: x.alt })) }; });
+    const until = (i, state, timeout = 6000) => page.waitForFunction(([k, v]) => window.__daw.station.status.tracks[k].state === v, [i, state], { timeout });
+    const main = (i) => page.locator('.st-main').nth(i);
+    const sr = await page.evaluate(() => window.__daw.engine.ctx.sampleRate);
+    // first loop: free length, pressing again loops it at once and sets the tempo
+    await main(0).click();
+    await until(0, 'rec');
+    await wait(1200);
+    await main(0).click();
+    await until(0, 'play');
+    let s = await st();
+    assert.ok(s.t[0].len > sr * 1.0 && s.t[0].len < sr * 2.2, `first loop length ${s.t[0].len / sr}s`);
+    assert.ok(s.clock0 != null && s.bpm >= 80 && s.bpm < 160, `tempo ${s.bpm}`);
+    assert.ok(/再生中/.test(await main(0).innerText()));
+    const d0 = await page.evaluate(async () => { const d = await window.__daw.station.dump(); let e = 0; for (const v of d.tracks[0].l) e += v * v; return Math.sqrt(e / d.tracks[0].len); });
+    assert.ok(d0 > 0.001, `mic loop rms ${d0}`);
+    const heard = await page.evaluate(async () => { let m = 0; for (let k = 0; k < 80; k++) { m = Math.max(m, window.__daw.engine.level(null)); await new Promise((r) => setTimeout(r, 20)); } return m; });
     assert.ok(heard > 0.001, `loop is not audible (${heard})`);
-    // app sound: hold a synth note through the recording of slot 2
-    await page.locator('#looper select').nth(0).selectOption('app');
-    await page.locator('.lp-main').nth(1).click();
-    await page.evaluate(() => { const { engine, store } = window.__daw; const tr = store.project.tracks.find((t) => t.type === 'synth'); engine.liveOn(tr.id, 60, 0.9); window.__held = tr.id; });
-    await page.waitForFunction(() => window.__daw.looper.slots[1].state === 'playing', null, { timeout: 5000 });
-    await page.evaluate(() => window.__daw.engine.liveOff(window.__held, 60));
-    const a1 = await rms(1);
-    assert.ok(a1 > 0.01, `app loop rms ${a1}`);
-    // overdub adds to it, undo restores it
-    await page.evaluate(() => window.__daw.engine.liveOn(window.__held, 67, 0.9));
-    await page.getByRole('button', { name: /重ねる/ }).nth(1).click();
-    await page.waitForFunction(() => window.__daw.looper.slots[1].prev && !window.__daw.looper.rec, null, { timeout: 5000 });
-    await page.evaluate(() => window.__daw.engine.liveOff(window.__held, 67));
-    const a2 = await rms(1);
-    assert.ok(a2 > a1 * 1.05, `overdub rms ${a1} -> ${a2}`);
-    await page.getByRole('button', { name: 'ループ 2 重ね録りを取り消す' }).click();
-    assert.ok(Math.abs((await rms(1)) - a1) < 1e-6);
-    // stop / play, then send to the arrangement
-    await page.locator('.lp-main').nth(1).click();
-    assert.equal(await state(1), 'stopped');
-    await page.locator('.lp-main').nth(1).click();
-    assert.equal(await state(1), 'playing');
-    const before = await page.locator('.clip.audio').count();
-    await page.getByRole('button', { name: /アレンジに送る/ }).click();
-    await count('.clip.audio', before + 2);
-    await page.getByRole('button', { name: 'ループ 1 消去' }).click();
-    await page.getByRole('button', { name: 'ループ 2 消去' }).click();
-    assert.equal(await page.evaluate(() => window.__daw.looper.origin), null);
-    await page.locator('[data-tab=editor]').click();
+    // second loop: starts on a bar, ends on a bar
+    await main(1).click();
+    await until(1, 'rec');
+    await wait(300);
+    await main(1).click();
+    await until(1, 'play');
+    s = await st();
+    const bars = s.t[1].len / s.measure;
+    assert.ok(Math.abs(bars - Math.round(bars)) < 1e-6 && bars >= 1, `second loop is ${bars} bars`);
+    // overdub, undo, redo
+    await main(0).click();
+    await until(0, 'dub');
+    await wait(400);
+    await main(0).click();
+    await until(0, 'play');
+    assert.equal((await st()).t[0].alt, 'undo');
+    await page.locator('.st-undo').nth(0).click();
+    await page.waitForFunction(() => window.__daw.station.status.tracks[0].alt === 'redo');
+    await page.locator('.st-undo').nth(0).click();
+    await page.waitForFunction(() => window.__daw.station.status.tracks[0].alt === 'undo');
+    // stop, play, all stop / start
+    await page.locator('.st-stop').nth(1).click();
+    await until(1, 'stop');
+    await main(1).click();
+    await until(1, 'play');
+    await page.locator('#st-all').click();
+    await until(0, 'stop');
+    await until(1, 'stop');
+    await page.locator('#st-all').click();
+    await until(0, 'play');
+    await until(1, 'play');
+  });
+
+  await step('loop station: effects, rhythm, track settings, memory, send to DAW, hold-to-clear', async () => {
+    const fxOn = () => page.evaluate(() => window.__daw.station.fxOn);
+    await page.locator('[data-fx=in0]').click();
+    await page.locator('[data-fx=tr1]').click();
+    assert.deepEqual(await fxOn(), { in: [true, false, false, false], tr: [false, true, false, false] });
+    await page.locator('.st-fxsw').nth(0).click();
+    await page.waitForFunction(() => window.__daw.station.s.tracks[0].fx === true);
+    await wait(300);
+    // every effect can be built and switched on without an error or a silent / exploding output
+    const types = await page.evaluate(() => window.__daw.station.trFx.types().map((x) => x.id));
+    assert.ok(types.length >= 25, `${types.length} effects`);
+    for (const id of types) {
+      await page.evaluate((t) => { const s = window.__daw.station; s.setFx('tr', 0, { type: t }); s.setFx('tr', 0, { on: true }); s.setFx('in', 1, { type: ['repeat', 'scatter', 'shift', 'vinyl'].includes(t) ? 'lpf' : t }); s.setFx('in', 1, { on: true }); }, id);
+      await wait(120);
+      const lv = await page.evaluate(() => window.__daw.engine.level(null));
+      assert.ok(Number.isFinite(lv) && lv < 1.5, `${id}: level ${lv}`);
+    }
+    await page.evaluate(() => { const s = window.__daw.station; s.setFx('tr', 0, { on: false }); s.setFx('in', 1, { on: false }); });
+    // the picker dialog
+    await page.locator('.st-fxpick').nth(2).click();
+    await page.locator('.st-fxopt[data-type=pitch]').click();
+    await page.locator('#st-dlg form button').click();
+    assert.equal(await page.evaluate(() => window.__daw.station.s.fx.in[2].type), 'pitch');
+    assert.ok(/PITCH/.test(await page.locator('[data-fx=in2]').innerText()));
+    await page.locator('[data-fx=in0]').click();
+    await page.locator('[data-fx=tr1]').click();
+    // rhythm follows the loops' tempo
+    await page.getByRole('button', { name: 'リズム' }).click();
+    await wait(600);
+    assert.ok(await page.evaluate(() => window.__daw.station.rstep > 0), 'rhythm is being scheduled');
+    await page.getByRole('button', { name: 'リズム' }).click();
+    // track settings reach the engine
+    await page.getByRole('button', { name: 'トラック 2 トラック設定' }).click();
+    await page.locator('#st-dlg input[type=checkbox]').nth(0).check();
+    await page.locator('#st-dlg form button').click();
+    assert.equal(await page.evaluate(() => window.__daw.station.s.tracks[1].reverse), true);
+    await page.evaluate(() => window.__daw.station.setTrack(1, 'reverse', false));
+    // memory round trip
+    const before = await page.evaluate(() => window.__daw.station.status.tracks.map((t) => t.len));
+    await page.evaluate(() => window.__daw.station.saveMemory(0));
+    await page.evaluate(() => { const s = window.__daw.station; s.clear(0); s.clear(1); });
+    await page.waitForFunction(() => window.__daw.station.status.clock0 == null);
+    assert.equal(await page.evaluate(() => window.__daw.station.loadMemory(0)), true);
+    await page.waitForFunction(() => window.__daw.station.status.tracks[0].state === 'stop');
+    assert.deepEqual(await page.evaluate(() => window.__daw.station.status.tracks.map((t) => t.len)), before);
+    // send to the DAW
+    const clips = () => page.evaluate(() => window.__daw.store.project.tracks.reduce((n, t) => n + (t.type === 'audio' ? t.clips.length : 0), 0));
+    const c0 = await clips();
+    await page.getByRole('button', { name: 'DAWへ送る' }).click();
+    await page.waitForFunction((n) => window.__daw.store.project.tracks.reduce((k, t) => k + (t.type === 'audio' ? t.clips.length : 0), 0) === n, c0 + 2, { timeout: 5000 });
+    assert.equal(await page.evaluate(() => window.__daw.store.project.bpm), await page.evaluate(() => Math.round(window.__daw.station.status.bpm)));
+    // hold STOP to clear
+    const b = await page.locator('.st-stop').nth(0).boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await wait(400);
+    assert.notEqual(await page.evaluate(() => window.__daw.station.status.tracks[0].state), 'empty', 'a short press must not clear');
+    await wait(1400);
+    await page.mouse.up();
+    await page.waitForFunction(() => window.__daw.station.status.tracks[0].state === 'empty');
+    await page.evaluate(() => window.__daw.station.clear(1));
+    await page.waitForFunction(() => window.__daw.station.status.clock0 == null);
+    // keyboard, then back to the DAW
+    await page.keyboard.press('1');
+    await page.waitForFunction(() => window.__daw.station.status.tracks[0].state === 'rec');
+    await wait(400);
+    await page.keyboard.press('q');
+    await page.waitForFunction(() => window.__daw.station.status.tracks[0].state === 'stop');
+    await page.evaluate(() => window.__daw.station.clear(0));
+    await page.getByRole('button', { name: 'DAWへ戻る' }).click();
+    await page.waitForSelector('.track-row');
+    assert.equal(await page.locator('#station').isVisible(), false);
   });
 
   // ---- tablet: 1280x800 touch screen, fresh profile ----
-  const tctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true, isMobile: true, locale: 'ja-JP' });
+  const tctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true, isMobile: true, locale: 'ja-JP', permissions: ['microphone'] });
   const tp = await tctx.newPage();
   tp.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   tp.on('pageerror', (e) => errors.push(String(e)));
@@ -333,7 +416,7 @@ try {
 
   await step('tablet: first-run guide appears once and can be walked through', async () => {
     await tp.waitForSelector('.tut-card');
-    for (let i = 0; i < 5; i++) await tp.getByRole('button', { name: '次へ' }).tap();
+    for (let i = 0; i < 6; i++) await tp.getByRole('button', { name: '次へ' }).tap();
     await tp.getByRole('button', { name: '始める' }).tap();
     await tcount('.tut', 0);
     await tp.reload();
@@ -406,13 +489,35 @@ try {
     await tp.waitForTimeout(80);
     assert.equal(await tp.evaluate(() => window.__daw.engine.live.size), 0);
   });
+  await step('tablet: loop station fills the screen with finger-sized controls and reacts on touch-down', async () => {
+    await tp.locator('#btn-station').tap();
+    await tp.waitForFunction(() => window.__daw.station.ready && window.__daw.station.status);
+    const sizes = await tp.evaluate(() => {
+      const r = (sel) => [...document.querySelectorAll(sel)].map((e) => e.getBoundingClientRect());
+      const min = (sel, k) => Math.min(...r(sel).map((x) => x[k]));
+      return {
+        main: min('.st-main', 'width'), stop: min('.st-stop', 'height'), fx: min('.st-fxbtn', 'height'), head: min('#station .st-head .btn', 'height'), small: min('#station .st-thead .btn', 'height'),
+        overflow: document.documentElement.scrollWidth > innerWidth || Math.max(...r('#station *').map((x) => x.right)) > innerWidth + 1 || Math.max(...r('#station .st-track').map((x) => x.bottom)) > innerHeight + 1,
+        covers: document.getElementById('station').getBoundingClientRect().height === innerHeight,
+      };
+    });
+    assert.ok(sizes.main >= 140 && sizes.stop >= 48 && sizes.fx >= 48 && sizes.head >= 44 && sizes.small >= 40 && !sizes.overflow && sizes.covers, JSON.stringify(sizes));
+    const m = await box(tp.locator('.st-main').nth(2));
+    await touch('touchStart', [[m.x + m.width / 2, m.y + m.height / 2]]);
+    await tp.waitForFunction(() => ['rec', 'wait'].includes(window.__daw.station.status.tracks[2].state)); // before the finger lifts
+    await touch('touchEnd', []);
+    await tp.evaluate(() => window.__daw.station.clear(2));
+    if (process.argv[2]) await tp.screenshot({ path: process.argv[2].replace(/\.png$/, '-station.png') });
+    await tp.locator('#station .st-head .btn').first().tap();
+    await tp.waitForSelector('.track-row');
+  });
   if (process.argv[2]) await tp.screenshot({ path: process.argv[2].replace(/\.png$/, '-tablet.png') });
   await tctx.close();
 
   assert.deepEqual(errors, [], 'console errors');
   console.log('ALL PASSED');
 } catch (err) {
-  console.error('FAILED:', err.message, '\nconsole errors:', errors);
+  console.error('FAILED:', err.stack, '\nconsole errors:', errors);
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] }).catch(() => {});
   process.exitCode = 1;
 } finally {

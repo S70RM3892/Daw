@@ -2,7 +2,7 @@ import { h } from './dom.js';
 
 const KEY = 'bf.tutorialDone';
 // Which element each step points at (null = centred card).
-const TARGETS = [null, '#transport', '#tools', '#arr', '#tabs', '#btn-menu'];
+const TARGETS = [null, '#transport', '#tools', '#arr', '#tabs', '#btn-station', '#btn-menu'];
 
 export const tutorialSeen = () => localStorage.getItem(KEY) === '1';
 

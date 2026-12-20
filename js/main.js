@@ -13,8 +13,8 @@ import { renderPianoRoll } from './ui/pianoroll.js';
 import { renderDevice } from './ui/device.js';
 import { renderMixer } from './ui/mixer.js';
 import { renderKeys } from './ui/keys.js';
-import { renderLooper, tickLooper } from './ui/looper.js';
-import { Looper } from './audio/looper.js';
+import { renderStation, tickStation, stationKey } from './ui/station.js';
+import { Station } from './audio/station.js';
 import { startTutorial, tutorialSeen } from './ui/tutorial.js';
 
 function loadInitial() {
@@ -31,6 +31,7 @@ const store = new Store(loadInitial(), {
   lang: detectLang(),
   tool: 'draw', // draw | select | erase
   tab: 'editor', // editor | device | mixer | keys
+  station: false, // loop station (full screen) is open
   big: false, // bottom panel enlarged
   touch: matchMedia('(pointer: coarse)').matches, // larger rows and handles
   octave: 0,
@@ -44,7 +45,7 @@ const app = {
   t: makeT(() => store.ui.lang),
   el: {
     top: $('top'), arr: $('arr'), arrFloat: $('arr-float'), tabs: $('tabs'), menu: $('menu'),
-    editor: $('editor'), device: $('device'), mixer: $('mixer'), keys: $('keys'), looper: $('looper'),
+    editor: $('editor'), device: $('device'), mixer: $('mixer'), keys: $('keys'),
     meters: new Map(), // track id (null = master) -> meter elements
   },
   rec: null,
@@ -56,6 +57,9 @@ const app = {
     app._raf = requestAnimationFrame(() => {
       app._raf = 0;
       const ui = store.ui;
+      document.body.classList.toggle('station-on', !!ui.station);
+      $('station').hidden = !ui.station;
+      if (ui.station) { renderStation(app); return; } // the DAW is hidden: leave it alone
       app.el.meters.clear();
       document.body.classList.toggle('touch', ui.touch);
       $('main').classList.toggle('big', ui.big);
@@ -64,7 +68,7 @@ const app = {
       renderTabs();
       // Only the visible panel is rebuilt.
       for (const id of PANELS) app.el[id].hidden = ui.tab !== id;
-      ({ editor: renderPianoRoll, device: renderDevice, mixer: renderMixer, keys: renderKeys, looper: renderLooper })[ui.tab](app);
+      ({ editor: renderPianoRoll, device: renderDevice, mixer: renderMixer, keys: renderKeys })[ui.tab](app);
     });
   },
 
@@ -81,6 +85,18 @@ const app = {
 
   setTab(tab) {
     store.ui.tab = tab;
+    store.uiChanged();
+  },
+
+  /** Loop station: a full-screen mode of its own. Opened by a tap, which also unlocks audio and the microphone. */
+  openStation() {
+    store.ui.station = true;
+    store.uiChanged();
+    app.station.ensure().catch((err) => { console.error(err); app.toast(String(err.message || err), 6000); });
+  },
+
+  closeStation() {
+    store.ui.station = false;
     store.uiChanged();
   },
 
@@ -363,30 +379,17 @@ const app = {
     dlg.showModal();
   },
 
-  /** Put every recorded loop on its own audio track, starting at bar 1. */
-  async loopsToArrangement() {
-    let n = 0;
-    for (let i = 0; i < app.looper.slots.length; i++) {
-      const bytes = app.looper.wav(i);
-      if (!bytes) continue;
-      const name = `Loop ${i + 1}`;
-      await app.importAudio(bytes, `${name}.wav`, 'audio/wav', 0, app.addTrack('audio', name));
-      n++;
-    }
-    if (n) app.toast(app.t('lpSent'));
-  },
-
   deleteSelection() { deleteSelection(); },
   deleteClip() { deleteSelection(true); },
   duplicateClip() { duplicateClip(); },
 };
 
-app.looper = new Looper(engine);
-app.looper.onChange = () => app.render();
+app.station = new Station(engine);
+app.station.onChange = () => { if (store.ui.station) app.render(); };
 
-const PANELS = ['editor', 'device', 'mixer', 'keys', 'looper'];
-const TAB_ICONS = { editor: '🎼', device: '🎛', mixer: '🎚', keys: '🎹', looper: '🔁' };
-const TAB_KEYS = { editor: 'tabEditor', device: 'tabDevice', mixer: 'tabMixer', keys: 'tabKeys', looper: 'tabLooper' };
+const PANELS = ['editor', 'device', 'mixer', 'keys'];
+const TAB_ICONS = { editor: '🎼', device: '🎛', mixer: '🎚', keys: '🎹' };
+const TAB_KEYS = { editor: 'tabEditor', device: 'tabDevice', mixer: 'tabMixer', keys: 'tabKeys' };
 
 function renderTabs() {
   const ui = store.ui;
@@ -536,6 +539,7 @@ function nudgeNotes(dx, dy) {
 
 window.addEventListener('keydown', (e) => {
   const el = e.target;
+  if (store.ui.station) { stationKey(app, e); return; }
   if ((el.tagName === 'INPUT' && el.type !== 'range') || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || document.querySelector('dialog[open], .tut')) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
@@ -619,7 +623,7 @@ function frame() {
     prPlayhead.style.display = visible ? '' : 'none';
     prPlayhead.style.transform = `translateX(${+d.left + rel * +d.ppb}px)`;
   }
-  if (store.ui.tab === 'looper') tickLooper(app);
+  if (store.ui.station) tickStation(app);
   if (engine.graph) {
     for (const [id, els] of app.el.meters) setMeters(id, els);
   }
