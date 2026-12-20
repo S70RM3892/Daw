@@ -16,7 +16,7 @@ const RING = 2 * Math.PI * 46;
 const L = {
   ja: {
     open: 'ルーパー', back: 'DAWへ戻る', tap: 'TAP', rhythm: 'リズム', rhythmVol: 'リズム音量', input: '入力', mic: 'マイク', app: 'アプリの音',
-    inLevel: '入力レベル', monitor: 'モニター', all: '全トラック', allStart: '▶ 全部スタート', allStop: '■ 全部ストップ',
+    inLevel: '入力レベル', monitor: 'モニター', all: '全トラック', allStart: '▶ 全再生', allStop: '■ 全停止',
     memory: 'メモリー', toDaw: 'DAWへ送る', settings: '設定', help: '使い方',
     inputFx: 'INPUT FX(録る音にかける)', trackFx: 'TRACK FX(FXオンのトラックにかける)',
     track: 'トラック', fxSw: 'FX', undo: '取り消し', redo: 'やり直し', trackSet: 'トラック設定', level: '音量', stopBtn: '停止', holdClear: '長押しで消去',
